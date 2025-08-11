@@ -8,6 +8,8 @@ using FloatArray = std::vector<float>;
 FloatArray initArray(int n, const std::function<float(int i)>& fn);
 FloatArray floatArrayFromInt16(const int16_t* values, size_t n);
 
+void trimStart(FloatArray& values, size_t numToErase);
+
 // Resize and zero out an array
 void setArrayZeroes(FloatArray& values);
 
@@ -29,7 +31,7 @@ void copyArrayValues(const FloatArray& source, int sourceOffset,
 
 void addArrayValues(const float* source, float* target, int numValues);
 
-bool isClose(const FloatArray& a, const FloatArray& b, float tolerance);
+bool isClose(const FloatArray& a, const FloatArray& b, float tolerance, size_t maxValues=~0);
 
 bool isZero(const FloatArray& a);
 

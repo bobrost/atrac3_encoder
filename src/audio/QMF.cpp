@@ -91,6 +91,7 @@ namespace Qmf {
     _history01 = HistoryBuffer(_numCoefficients);
     _history32 = HistoryBuffer(_numCoefficients);
     _history0132 = HistoryBuffer(_numCoefficients);
+    clear();
   }
 
   void QuadBandUpsampler::clear() {
@@ -129,5 +130,148 @@ namespace Qmf {
     return (numInputSamples * 4);
   }
 
+  void DownsamplingSplitter::init(const FloatArray& halfCoefficients, float encodingScale) {
+    _coefficients = mirrorCoefficients(halfCoefficients, encodingScale);
+    _numCoefficients = (int)_coefficients.size();
+    _history = HistoryBuffer(_numCoefficients);
+    clear();
+  }
 
+  void DownsamplingSplitter::clear() {
+    _prevInput = 0.0f;
+    _evenSample = false;
+    _outputDelay = std::max(0, _numCoefficients/2-1);
+  }
+
+  bool DownsamplingSplitter::processInput(float currInput, float& outLowpass, float& outHighpass) {
+    // Since we process 2 input samples at a time, use a flag to check whether
+    // we should queue this one until the next processing call
+    if (!_evenSample) {
+      _prevInput = currInput;
+      _evenSample = true;
+      return false;
+    }
+    // We have two samples ready, so update the QMF calculation
+    _evenSample = false;
+    qmfSplitDownsample(_coefficients, _prevInput, currInput, _history, outLowpass, outHighpass);
+    // Check whether we are still blocked by the output delay
+    if (_outputDelay > 0) {
+      --_outputDelay;
+      return false;
+    }
+    return true;
+  }
+
+    void QuadBandSplitter::init(const FloatArray& halfCoefficients, float encodingScale) {
+      _splitterFull.init(halfCoefficients, encodingScale);
+      _splitter01.init(halfCoefficients, encodingScale);
+      _splitter32.init(halfCoefficients, encodingScale);
+      clear();
+    }
+
+    void QuadBandSplitter::clear() {
+      _splitterFull.clear();
+      _splitter01.clear();
+      _splitter32.clear();
+    }
+
+    bool QuadBandSplitter::processInput(float inputSample,
+        float& outBand0, float& outBand1,
+        float& outBand2, float& outBand3) {
+      float b01, b32;
+      if (!_splitterFull.processInput(inputSample, b01, b32)) {
+        return false;
+      }
+      // Both of the lower splitters should return the same result
+      bool hasSample = _splitter01.processInput(b01, outBand0, outBand1);
+      _splitter32.processInput(b32, outBand3, outBand2);
+      return hasSample;
+    }
+
+    int QuadBandSplitter::processInput(
+        const float* inputSamples, int numInputSamples,
+        FloatArray& outBand0, FloatArray& outBand1,
+        FloatArray& outBand2, FloatArray& outBand3) {
+      // Reserve space for expected output samples
+      size_t expectedOutputs = numInputSamples / 4 + 1;
+      outBand0.reserve(outBand0.size() + expectedOutputs);
+      outBand1.reserve(outBand1.size() + expectedOutputs);
+      outBand2.reserve(outBand2.size() + expectedOutputs);
+      outBand3.reserve(outBand3.size() + expectedOutputs);
+
+      // Process inputs, and append to outputs when available
+      float b0, b1, b2, b3;
+      int numOutputs = 0;
+      for (int i=0; i<numInputSamples; ++i) {
+        if (processInput(inputSamples[i], b0, b1, b2, b3)) {
+          ++numOutputs;
+          outBand0.push_back(b0);
+          outBand1.push_back(b1);
+          outBand2.push_back(b2);
+          outBand3.push_back(b3);
+        }
+      }
+      return numOutputs;
+    }
+
+
+#if 0
+  void QuadBandSplitter::init(const FloatArray& halfCoefficients, float encodingScale) {
+    _coefficients = Qmf::mirrorCoefficients(halfCoefficients, encodingScale);
+    _numCoefficients = (int)_coefficients.size();
+    _history = HistoryBuffer(_numCoefficients);
+    _outputDelay = 0; //std::max(0, _numCoefficients - 2);
+    clear();
+  }
+
+  void QuadBandSplitter::clear() {
+    _history.clear();
+  }
+
+  bool QuadBandSplitter::splitSignal(
+        float s0, float s1, float s2, float s3,
+        float& outBand0, float& outBand1,
+        float& outBand2, float& outBand3) {
+    return false;
+      /*
+      FloatArray _coefficients;
+      int _numCoefficients = 0;
+      int _outputDelay = 0;
+      HistoryBuffer _history;
+*/
+  }
+
+  void QuadBandSplitter::splitSignal(
+    const float* inputSignal, int numInputSamples,
+    FloatArray& outBand0, FloatArray& outBand1,
+    FloatArray& outBand2, FloatArray& outBand3,
+    int& outNumInputSamplesConsumed,
+    int& outNumOutputSamplesGenerated) {
+
+    // Only process multiples of 4 samples
+    int expectedOutputSamples = numInputSamples / 4;
+    numInputSamples = (expectedOutputSamples * 4);
+    outBand0.reserve(outBand0.size() + expectedOutputSamples);
+    outBand1.reserve(outBand1.size() + expectedOutputSamples);
+    outBand2.reserve(outBand2.size() + expectedOutputSamples);
+    outBand3.reserve(outBand3.size() + expectedOutputSamples);
+    outNumInputSamplesConsumed = numInputSamples;
+    outNumOutputSamplesGenerated = 0;
+
+    float b0, b1, b2, b3;
+    for (int i=0; i<numInputSamples; i+=4) {
+      if (splitSignal(
+        inputSignal[i], inputSignal[i+1], inputSignal[i+2], inputSignal[i+3],
+        b0, b1, b2, b3)) {
+        ++outNumOutputSamplesGenerated;
+        outBand0.push_back(b0);
+        outBand1.push_back(b1);
+        outBand2.push_back(b2);
+        outBand3.push_back(b3);
+      }
+    }
+
+    
+  }
+#endif
 } // namespace

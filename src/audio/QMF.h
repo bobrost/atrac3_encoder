@@ -93,4 +93,53 @@ namespace Qmf {
       HistoryBuffer _history0132;
   };
 
+  // Single-stage QMF downsampling band splitter for ATRAC3 decoding
+  class DownsamplingSplitter {
+    public:
+      // @param halfCoefficients from Atrac3Constants::qmfHalfCoefficients
+      // @param encodingScale from Atrac3::kQmfEncodingScale
+      void init(const FloatArray& halfCoefficients, float encodingScale);
+
+      // Clear the input/output buffer and history state
+      void clear();
+
+      // Process a single input sample, and potentially generate a pair
+      // of lowpass and highpass output samples. The output samples will
+      // only be generated for every second call, and only after an initial
+      // output delay.
+      // @return Whether it generated valid output samples
+      bool processInput(float inputSample, float& outLowpass, float& outHighpass);
+
+    private:
+      FloatArray _coefficients;
+      int _numCoefficients = 0;
+      HistoryBuffer _history;
+      float _prevInput = 0.0f;
+      bool _evenSample = false;
+      int _outputDelay = 0;
+  };
+
+  // Two-stage QMF downsampling band splitter for ATRAC3 decoding, splitting
+  // 1 input signal to 4 downsampled output subbands.
+  class QuadBandSplitter {
+    public:
+      void init(const FloatArray& halfCoefficients, float encodingScale);
+      void clear();
+
+      bool processInput(float inputSample,
+        float& outBand0, float& outBand1,
+        float& outBand2, float& outBand3);
+
+      // @return Num generated output samples
+      int processInput(
+        const float* inputSamples, int numInputSamples,
+        FloatArray& outBand0, FloatArray& outBand1,
+        FloatArray& outBand2, FloatArray& outBand3);
+
+    private:
+      DownsamplingSplitter _splitterFull;
+      DownsamplingSplitter _splitter01;
+      DownsamplingSplitter _splitter32;
+  };
+
 } // namespace

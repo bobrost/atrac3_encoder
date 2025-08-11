@@ -19,6 +19,14 @@ FloatArray floatArrayFromInt16(const int16_t* values, size_t n) {
   return result;
 }
 
+void trimStart(FloatArray& values, size_t numToErase) {
+  if (values.size() <= numToErase) {
+    values.clear();
+  } else {
+    values.erase(values.begin(), values.begin() + numToErase);
+  }
+}
+
 void setArrayZeroes(FloatArray& values) {
   memset(values.data(), 0, values.size()*sizeof(float));
 }
@@ -91,11 +99,13 @@ void addArrayValues(const float* source, float* target, int numValues) {
   }
 }
 
-bool isClose(const FloatArray& a, const FloatArray& b, float tolerance) {
-  if (a.size() != b.size()) {
+bool isClose(const FloatArray& a, const FloatArray& b, float tolerance, size_t maxValues) {
+  size_t aSize = std::min(a.size(), maxValues);
+  size_t bSize = std::min(b.size(), maxValues);
+  if (aSize != bSize) {
     return false;
   }
-  int n = (int)a.size();
+  int n = (int)std::min(aSize, bSize);
   for (int i=0; i<n; ++i) {
     if (!isClose(a[i], b[i], tolerance)) {
       return false;

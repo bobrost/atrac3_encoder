@@ -87,6 +87,10 @@ namespace Atrac3Frame {
     float scaleFactor = 1;
   };
 
+  using GainCompensationSubbands = std::vector<GainDataPointArray>;
+  using TonalComponentGroupArray = std::vector<TonalComponentGroup>;
+  using SpectralSubbandArray = std::vector<SpectralSubband>;
+
   // The primary encoding block for a channel of ATRAC3 data.
   // Each stereo frame has 2 sound units.
   struct SoundUnit {
@@ -95,9 +99,9 @@ namespace Atrac3Frame {
     std::vector<GainDataPointArray> gainCompensationBands; // 2 bits = (numBands-1)
 
     // Up to 31 tonal components define musically-relevant frequencies
-    std::vector<TonalComponentGroup> tonalGroups; // 5 bits num groups
+    TonalComponentGroupArray tonalGroups; // 5 bits num groups
 
-    std::vector<SpectralSubband> spectralBands; // 5 bits num subbands
+    SpectralSubbandArray spectralBands; // 5 bits num subbands
   };
 
 
@@ -126,7 +130,7 @@ namespace Atrac3Frame {
       CodingMode codingMode, int quantizationStepIndex, int numValuesPerComponent,
       int tonalBin, TonalComponent& result) const;
 
-    // Residual spectral amplitudes per freuency, 32 subbands of unequal size
+    // Residual spectral amplitudes per frequency, 32 subbands of unequal size
     bool parseSpectralSubbands(IBitstreamReader& bitstream,
       std::vector<SpectralSubband>& resultSubbands) const;
 

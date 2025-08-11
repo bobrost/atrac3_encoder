@@ -140,12 +140,109 @@ namespace {
     return (error1 < kMaxError && rmse1 < kMaxRMSE &&
       error2 < kMaxError && rmse2 < kMaxRMSE);
   }
-    
+
+  TestResult testDownsamplingSplitter() {
+    // Use known data from one of the QMF decoding stages in our test data.
+    FloatArray kKnownCombined = floatArrayFromInt16(TestData::kKnownQmfCombined, 512);
+    FloatArray kKnownLow = floatArrayFromInt16(TestData::kKnownQmfLow, 256);
+    FloatArray kKnownHigh = floatArrayFromInt16(TestData::kKnownQmfHigh, 256);
+
+    // Perform the split-downsample to obtain lowpass and highpass subbands
+    Atrac3::Atrac3Constants constants;
+    Qmf::DownsamplingSplitter splitter;
+    splitter.init(constants.qmfHalfCoefficients, Atrac3::kQmfEncodingScale);
+    FloatArray subbandLow, subbandHigh;
+    for (size_t i=0; i<kKnownCombined.size()-1; ++i) {
+      float low, high;
+      if (splitter.processInput(kKnownCombined[i], low, high)) {
+        subbandLow.push_back(low);
+        subbandHigh.push_back(high);
+      }
+    }
+
+    // Because of integer rounding in the test data and the non-perfect reconstruction
+    // of a QMF, we have to allow for a few sample values of error.
+    constexpr float kMaxError = 3.0f; // generally expect 1-3
+    constexpr float kMaxRMSE = 1.0f; // generally expect 0.75
+    float error1 = getMaxDifference(kKnownLow, subbandLow);
+    float rmse1 = getRMSE(kKnownLow, subbandLow);
+    float error2 = getMaxDifference(kKnownHigh, subbandHigh);
+    float rmse2 = getRMSE(kKnownHigh, subbandHigh);
+    // printf("error1 %f, rMSE1 %f, error2 %f, rMSE2 %f\n", error1, rmse1, error2, rmse2);
+    return (error1 < kMaxError && rmse1 < kMaxRMSE &&
+      error2 < kMaxError && rmse2 < kMaxRMSE);
+  }
+
+
+  TestResult testDownsamplingSplitter2x() {
+    Atrac3::Atrac3Constants constants;
+    Qmf::DownsamplingSplitter splitterFull;
+    Qmf::DownsamplingSplitter splitterLow;
+    Qmf::DownsamplingSplitter splitterHigh;
+    splitterFull.init(constants.qmfHalfCoefficients, Atrac3::kQmfEncodingScale);
+    splitterLow.init(constants.qmfHalfCoefficients, Atrac3::kQmfEncodingScale);
+    splitterHigh.init(constants.qmfHalfCoefficients, Atrac3::kQmfEncodingScale);
+
+    FloatArray input = floatArrayFromInt16(TestData::kKnownQmfBand0132, 1024);
+    FloatArray band0, band1, band2, band3;
+    FloatArray band01, band32;
+
+    float b01, b32;
+    float b0, b1, b2, b3;
+    for (float sample : input) {
+      if (splitterFull.processInput(sample, b01, b32)) {
+        band01.push_back(b01);
+        band32.push_back(b32);
+        if (splitterLow.processInput(b01, b0, b1)) {
+          band0.push_back(b0);
+          band1.push_back(b1);
+        }
+        if (splitterHigh.processInput(b32, b3, b2)) {
+          band2.push_back(b2);
+          band3.push_back(b3);
+        }
+      }
+    }
+    constexpr float kTolerance = 1.0f;
+    size_t numValues = 256-46;
+    return (
+      isClose(band0, floatArrayFromInt16(TestData::kKnownQmfBand0,256), kTolerance, numValues) &&
+      isClose(band1, floatArrayFromInt16(TestData::kKnownQmfBand1,256), kTolerance, numValues) &&
+      isClose(band2, floatArrayFromInt16(TestData::kKnownQmfBand2,256), kTolerance, numValues) &&
+      isClose(band3, floatArrayFromInt16(TestData::kKnownQmfBand3,256), kTolerance, numValues));
+  }
+
+
+  TestResult testQmfQuadBandSplitter() {
+    Atrac3::Atrac3Constants constants;
+    Qmf::QuadBandSplitter splitter;
+    splitter.init(constants.qmfHalfCoefficients, Atrac3::kQmfEncodingScale);
+    FloatArray band0, band1, band2, band3;
+
+    constexpr int kQuadBandDelay = 35; // 23 + 12 for the two output stages?
+    constexpr int kNumExpectedOutputs = 256 - kQuadBandDelay;
+    FloatArray input = floatArrayFromInt16(TestData::kKnownQmfBand0132, 1024);
+    int numOutputs = splitter.processInput(input.data(), input.size(), band0, band1, band2, band3);
+    //printf("numOutputs = %d\n", numOutputs);
+    if (numOutputs != kNumExpectedOutputs) {
+      return false;
+    }
+    constexpr float kTolerance = 1.0f; // a tolerance between 1 and 3 is reasonable, depending on the input
+    return (
+      isClose(band0, floatArrayFromInt16(TestData::kKnownQmfBand0,256), kTolerance, kNumExpectedOutputs) &&
+      isClose(band1, floatArrayFromInt16(TestData::kKnownQmfBand1,256), kTolerance, kNumExpectedOutputs) &&
+      isClose(band2, floatArrayFromInt16(TestData::kKnownQmfBand2,256), kTolerance, kNumExpectedOutputs) &&
+      isClose(band3, floatArrayFromInt16(TestData::kKnownQmfBand3,256), kTolerance, kNumExpectedOutputs));
+
+  }
+
 }
 
 void addQmfTests(TestRunner& runner) {
   runner.add("QMF decode should match known data", testKnownQmfStep);
-
-  runner.add("QMF quadband split should recombine accurately", testQmfSplitting);
+  runner.add("QMF split should reproduce known data", testQmfSplitting);
+  runner.add("QMF downsampling splitter should reproduce known data", testDownsamplingSplitter);
+  runner.add("QMF repeated splitting should reproduce known data", testDownsamplingSplitter2x);
+  runner.add("QMF quadband split should reproduce known data", testQmfQuadBandSplitter);
 
 }

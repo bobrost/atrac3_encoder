@@ -27,7 +27,9 @@ DECODER_SRC = $(SRCDIR)/main_decoder.cpp $(BASE_SRC)
 DECODER_OBJ = $(DECODER_SRC:$(SRCDIR)/%.cpp=$(OBJDIR)/%.o)
 DECODER_TARGET = decoder
 
-ENCODER_SRC = $(SRCDIR)/main_encoder.cpp $(BASE_SRC)
+ENCODER_SRC = $(SRCDIR)/main_encoder.cpp \
+	$(wildcard $(SRCDIR)/encoder/*.cpp) \
+	$(BASE_SRC)
 ENCODER_OBJ = $(ENCODER_SRC:$(SRCDIR)/%.cpp=$(OBJDIR)/%.o)
 ENCODER_TARGET = encoder
 

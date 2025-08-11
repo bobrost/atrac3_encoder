@@ -22,11 +22,14 @@ struct WavFileInfo {
 
 bool readWavFile(const std::string& filename, WavFileInfo& resultInfo, std::vector<uint8_t>& resultAudioData);
 
+bool isCdQualityWavFile(const WavFileInfo& wavInfo);
+
 // Class to write a simple PCM WAV file
 class WavWriter {
   public:
     ~WavWriter();
     bool open(const std::string& filename, bool isStereo, uint32_t samplesPerSecond);
+    bool open(const std::string& filename, const WavFileInfo& info);
     void close();
 
     // Append samples in floating point 0-1 scale

@@ -474,6 +474,8 @@ namespace {
 // to a JSON file from an instrumented reference decoder.
 void addAtracDecodeTests(TestRunner& runner) {
   runner.add("atrac constants deallocation", createAtracConstants);
+  // The loadTestDataJson function reads and instantiates the static
+  // test data used by the other tests, so it must be run first.
   runner.add("read atrac json data", loadTestDataJson);
   runner.add("spectrum imdct should match expected value", testDecodeInverseMdct);
   runner.add("decode scaling window should match expected curve", testDecodeScalingWindow);
@@ -482,4 +484,5 @@ void addAtracDecodeTests(TestRunner& runner) {
   runner.add("qmf quad band upsampling should work", testQmfQuadBandUpsampling);
   runner.add("decoding bytes should create expected spectrum", testDecodeBytesToSpectrum);
   runner.add("full channel decoding", testFullDecoding);
+
 }

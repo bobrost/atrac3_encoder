@@ -331,6 +331,16 @@ namespace WavFileInternal {
   }
 }
 
+bool isCdQualityWavFile(const WavFileInfo& wavInfo) {
+  return (
+    wavInfo.audioDataFormat == 1 && // uncompressed PCM
+    wavInfo.bitsPerSample == 16 &&
+    wavInfo.samplesPerSecond == 44100 &&
+    //wavInfo.blockAlign == Atrac3::kLP2BytesPerStereoBlock &&
+    //wavInfo.bytesPerSecond == Atrac3::kLP2BytesPerSecond &&
+    wavInfo.numChannels == 2);
+}
+
 bool readWavFile(const std::string& filename, WavFileInfo& resultInfo, std::vector<uint8_t>& resultAudioData) {
   using WavFileInternal::kLogCategory;
   IO::FileReader file(filename);
@@ -389,6 +399,31 @@ bool WavWriter::open(const std::string& filename, bool isStereo, uint32_t sample
   }
   return true;
 }
+
+bool WavWriter::open(const std::string& filename, const WavFileInfo& info) {
+printf("WavWriter::open(filename, WavFileInfo) is not implemented yet\n");
+  // TODO
+  /*
+  if (_file.isOpen()) {
+    _file.close();
+  }
+  if (!_file.open(filename)) {
+    return false;
+  }
+
+  _totalPcmByteSize = 0;
+  _sampleRate = samplesPerSecond;
+  uint16_t numChannels = (isStereo ? 2 : 1);
+  _numChannels = static_cast<size_t>(numChannels);
+  constexpr uint32_t expectedPcmDataSize = 0;
+  if (!WavFileInternal::writeWavFileHeaders(_file, _endian, numChannels, samplesPerSecond, expectedPcmDataSize)) {
+    return false;
+  }
+  return true;
+  */
+  return false;
+}
+
 
 void WavWriter::appendSigned16(const int16_t* samples, size_t numSamplesPerChannel) {
   //printf("append signed %d\n", (int)numSamplesPerChannel);
