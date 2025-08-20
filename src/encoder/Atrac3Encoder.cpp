@@ -79,7 +79,33 @@ namespace Atrac3Encoder {
   }
 
   bool Encoder::ChannelState::processAvailableData() {
-    // TODO: try to process 512 samples per subband stream (then expire them later), then advance by 256
+    /*
+    read 1024 new samples -> QMF split, 256 new samples per subband
+
+    (option) incorporate previous frame output error into current frame subband input
+
+    determine gain curves and next frame level codes (per subband):
+    - prev frame's gain curve applies to 1st half (256 samples) of window
+    - this gain curve applies to 2nd half of window (the new samples)
+    - (option) generate multiple potential gain curves
+
+    read 512 samples per subband, apply encoding scaling window to each
+    perform mDCT on each subband, generate full 1024 spectrum
+
+    determine tonal components
+    - (option) generate multiple sets based on thresholds and harmonics
+    determine spectrum and scale factors
+    - (option) determine allocation based on psychoacoustics
+
+    iterate to improve quality within bit budget
+    write data chunk to bitstream
+    advance input by 256 samples per subband for next frame
+    (option) expire no longer needed input data for buffer recycling
+    
+    */
+
+    // EncoderSupport::selectGainCompensation(_constants, )
+
     return true;
   }
 

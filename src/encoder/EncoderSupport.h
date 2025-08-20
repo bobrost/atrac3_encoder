@@ -2,7 +2,7 @@
 
 #include "atrac/AtracConstants.h"
 #include "atrac/AtracFrame.h"
-#include "util/ArrayPool.h"
+// #include "util/ArrayPool.h"
 
 namespace EncoderSupport {
 
