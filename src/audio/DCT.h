@@ -9,6 +9,13 @@ namespace DCT {
   // Note that outputFrequencies is half as large as inputSignal.
   bool MDCT_Brute(const float* inputSignal, int numInputs, float* outputFrequencies);
 
+  // Perform a forward MDCT (Modified Discrete Cosine Transform) using a fast method.
+  // @param inputSignal The input PCM buffer
+  // @param numInputs Number of input samples, must be a power of 2
+  // @param outputFrequencies The output frequencies buffer, must be size (numInputs/2)
+  // @return Whether successful (numInputs was a power of 2)
+  bool MDCT_Fast(const float* inputSignal, int numInputs, float* outputFrequencies);
+
   // Perform an Inverse MDCT (Modified Discrete Cosine Transform)
   // Note that outputSignals must be twice as large as inputFrequencies.
   // @param inputFrequencies The input frequencies buffer

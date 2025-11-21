@@ -18,6 +18,16 @@ namespace {
     return isClose(output, expected, kTolerance);
   }
 
+  TestResult testFastMDCT() {
+    constexpr float kTolerance = 0.0001f;
+    FloatArray input = {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
+    FloatArray bruteOutput(8);
+    FloatArray fastOutput(8);
+    DCT::MDCT_Brute(input.data(), 16, bruteOutput.data());
+    DCT::MDCT_Fast(input.data(), 16, fastOutput.data());
+    return isClose(bruteOutput, fastOutput, kTolerance);
+  }
+
   // Verify that our inverse mdct matches ffmpeg's output for a reference atrac decoder.
   // Testing against known ffmpeg iMDCT values
   TestResult testBasicInverseMdct() {
@@ -68,6 +78,7 @@ namespace {
 
 void addDctTests(TestRunner& runner) {
   runner.add("brute MDCT", testBruteMDCT);
+  runner.add("fast MDCT", testFastMDCT);
   runner.add("inverse MDCT (known values)", testBasicInverseMdct);
   runner.add("inverse MDCT fast", testFastInverseMdct);
 }

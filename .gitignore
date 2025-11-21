@@ -3,3 +3,8 @@ build/**
 /decoder
 /encoder
 /test
+
+unused/
+.vscode
+
+output_lp2.wav

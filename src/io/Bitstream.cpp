@@ -68,7 +68,7 @@ bool BitstreamReader::tryGetBits(size_t numBits, uint8_t& outTarget) {
 
 
 std::vector<bool> BitstreamReader::getBitArray(size_t numBits) {
-  int mask = 0;
+  int mask = 0; // Mask is only used for logging purposes
   std::vector<bool> result(numBits);
   for (size_t i=0; i<numBits; ++i) {
     int bit = getBitInternal();
@@ -88,4 +88,62 @@ int BitstreamReader::getBitInternal() {
   ++bitReadOffset;
   int result = (content[byteOffset] >> (7-whichBit)) & 0x1;
   return result;
+}
+
+
+// Interface to write bits to a byte stream. Appends to the current end of the buffer.
+BufferBitstreamWriter::BufferBitstreamWriter(std::vector<uint8_t>& targetBuffer)
+  : _targetBuffer(targetBuffer) {}
+
+BufferBitstreamWriter::~BufferBitstreamWriter() {
+  close();
+}
+
+size_t BufferBitstreamWriter::getNumBitsWritten() const {
+  return _numBytesWritten * 8 + _pendingNumBits;
+}
+
+bool BufferBitstreamWriter::writeBit(int value) {
+  _pendingByte = (_pendingByte << 1) + (value & 1);
+  ++_pendingNumBits;
+  if (_pendingNumBits == 8) {
+    _targetBuffer.push_back(_pendingByte);
+    _pendingByte = 0;
+    _pendingNumBits = 0;
+    ++_numBytesWritten;
+  }
+  return true;
+}
+
+bool BufferBitstreamWriter::writeBits(int value, size_t numBits) {
+  for (size_t i=0; i<numBits; ++i) {
+    int bit = 0x1 & (value >> (numBits-1-i) );
+    if (!writeBit(bit)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool BufferBitstreamWriter::writeSignedBits(int signedValue, size_t numBits) {
+  int unsignedValue = signedToTwosComplement(signedValue, numBits);
+  return writeBits(unsignedValue, numBits);
+}
+
+bool BufferBitstreamWriter::writeBitArray(const std::vector<bool>& values) {
+  for (size_t i=0, n=values.size(); i<n; ++i) {
+    if (!writeBit(values[i]?1:0)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool BufferBitstreamWriter::close() {
+  while (_pendingNumBits > 0) {
+    if (!writeBit(0)) {
+      return false;
+    }
+  }
+  return true;
 }

@@ -80,6 +80,7 @@ namespace Atrac3Frame {
     int tableSelector = 0; // 3 bits
     int scaleFactorIndex = 0; // 6 bits
 
+    int bfuIndex = 0;
     int startFrequency = 0;
     int numValues = 0;
     std::vector<int> mantissas;
@@ -101,6 +102,7 @@ namespace Atrac3Frame {
     // Up to 31 tonal components define musically-relevant frequencies
     TonalComponentGroupArray tonalGroups; // 5 bits num groups
 
+    CodingMode spectralCodingMode = CodingMode::Invalid;
     SpectralSubbandArray spectralBands; // 5 bits num subbands
   };
 
@@ -132,7 +134,8 @@ namespace Atrac3Frame {
 
     // Residual spectral amplitudes per frequency, 32 subbands of unequal size
     bool parseSpectralSubbands(IBitstreamReader& bitstream,
-      std::vector<SpectralSubband>& resultSubbands) const;
+      std::vector<SpectralSubband>& resultSubbands,
+      CodingMode& resultCodingMode) const;
 
     // Parse frequency mantissas, either constant length or variable length coded
     bool parseEncodedValues(IBitstreamReader& bitstream,

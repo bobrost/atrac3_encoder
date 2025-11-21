@@ -41,6 +41,34 @@ public:
 
 };
 
+
+// Interface to write bits to a stream
+class IBitstreamWriter {
+public:
+  virtual ~IBitstreamWriter() = default;
+  // @return The current offset of the stream, in full bytes read
+  //virtual size_t getByteOffset() const = 0;
+
+  // @return Total number of bits written to the stream
+  virtual size_t getNumBitsWritten() const = 0;
+
+  // Write a single bit to the stream
+  // @param value 0 or non-zero
+  virtual bool writeBit(int value) = 0;
+
+  // Write a numBits-sized unsigned integer to the stream, in MSB order
+  virtual bool writeBits(int value, size_t numBits) = 0;
+
+  // Write a numBits-sized signed integer to the stream, encoded as 2's complement
+  virtual bool writeSignedBits(int value, size_t numBits) = 0;
+
+  // Write the boolean array as a sequence of bits
+  virtual bool writeBitArray(const std::vector<bool>& values) = 0;
+
+  // Flush any pending data
+  virtual bool close() = 0;
+};
+
 // Reads bits in MSB order first.
 class BitstreamReader : public IBitstreamReader {
   public:
@@ -66,4 +94,36 @@ class BitstreamReader : public IBitstreamReader {
     const uint8_t* content = nullptr;
     size_t totalBitSize = 0;
     size_t bitReadOffset = 0;
+};
+
+// Interface to write bits to a byte stream. Appends to the current end of the buffer.
+class BufferBitstreamWriter : public IBitstreamWriter {
+public:
+  BufferBitstreamWriter(std::vector<uint8_t>& targetBuffer);
+  virtual ~BufferBitstreamWriter();
+
+  // @return Total number of bits written to the stream
+  virtual size_t getNumBitsWritten() const override;
+
+  // Write a single bit to the stream
+  // @param value 0 or non-zero
+  virtual bool writeBit(int value) override;
+
+  // Write a numBits-sized unsigned integer to the stream, in MSB order
+  virtual bool writeBits(int value, size_t numBits) override;
+
+  // Write a numBits-sized signed integer to the stream, encoded as 2's complement
+  virtual bool writeSignedBits(int signedValue, size_t numBits) override;
+
+  // Write the boolean array as a sequence of bits
+  virtual bool writeBitArray(const std::vector<bool>& values) override;
+
+  // Flush any pending data
+  virtual bool close() override;
+
+private:
+  std::vector<uint8_t>& _targetBuffer;
+  uint8_t _pendingByte = 0;
+  int _pendingNumBits = 0;
+  int _numBytesWritten = 0;
 };

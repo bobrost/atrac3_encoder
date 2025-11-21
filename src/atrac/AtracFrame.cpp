@@ -17,7 +17,7 @@ namespace Atrac3Frame {
     LogDebug(kLogCategory, "verifying 0x%x (%d) magic header", Atrac3::kMagicHeaderLP2, Atrac3::kMagicHeaderLP2);
     if (bitstream.getBits(6) != Atrac3::kMagicHeaderLP2) {
       LogError(kLogCategory, "Failed to parse atrac3 sound unit magic header");
-      return false;
+      return -1;
     }
 
     // Parse how many of the 4 QMF subbands have encoded data
@@ -27,25 +27,26 @@ namespace Atrac3Frame {
     // Parse the gain compensation curves for the encoded subbands
     if (!parseGainCompensationSubbands(bitstream, result.gainCompensationBands, numEncodedQmfBands)) {
       LogError(kLogCategory, "Failed to parse gain compensation subbands");
-      return false;
+      return -1;
     }
 
     // Parse the tonal component groups
     if (!parseTonalComponentGroups(bitstream, numEncodedQmfBands, result.tonalGroups)) {
       LogError(kLogCategory, "Failed to parse tonal components");
-      return false;
+      return -1;
     }
 
     // Parse spectral subbands
-    if (!parseSpectralSubbands(bitstream, result.spectralBands)) {
+    if (!parseSpectralSubbands(bitstream, result.spectralBands, result.spectralCodingMode)) {
       LogError(kLogCategory, "Failed to parse spectral subbands");
-      return false;
+      return -1;
     }
     LogDebug(kLogCategory, "  %d spectral subbands", static_cast<uint32_t>(result.spectralBands.size()));
 
     int endByte = bitstream.getByteOffset();
     LogDebug(kLogCategory, "Maybe read atrac3 sound unit (%d bytes)", endByte - startByte);
-    return true;
+    int numBytes = (endByte - startByte);
+    return numBytes;
   }
 
   bool Parser::parseGainCompensationSubbands(IBitstreamReader& bitstream,
@@ -190,14 +191,17 @@ namespace Atrac3Frame {
 
   bool Parser::parseSpectralSubbands(
         IBitstreamReader& bitstream,
-        std::vector<SpectralSubband>& resultSubbands) const {
+        std::vector<SpectralSubband>& resultSubbands,
+        CodingMode& resultCodingMode) const {
     int numSubbands = bitstream.getBits(5) + 1;
     CodingMode codingMode = static_cast<CodingMode>(bitstream.getBit());
+    resultCodingMode = codingMode;
     resultSubbands.resize(static_cast<size_t>(numSubbands));
 
     // Get 3 bits selector tables, get range, and init values to 0
     for (int i=0; i<numSubbands; ++i) {
       SpectralSubband& subband = resultSubbands[i];
+      subband.bfuIndex = i;
       subband.tableSelector = bitstream.getBits(3);
       if (!_constants.getSpectralSubbandOffsets(
           i, subband.startFrequency, subband.numValues)) {
@@ -297,7 +301,7 @@ namespace Atrac3Frame {
         0, 0, 0, 1, 0, -1, 1, 0, -1, 0,
         1, 1, 1, -1, -1, 1, -1, -1
       };
-      // TODO: make sure numValues is always even for table 1?
+      // TODO: make sure numValues is always even for table 1
       const HuffmanTable& table = _constants.huffmanTables[tableIndex];
       for (int i=0; i<numValues; i+=2) {
         int code = table.readCode(bitstream);

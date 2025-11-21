@@ -1,14 +1,19 @@
+# Note: for multicore compilation:  make -j 10
+
 # Compiler
 CC = clang++
 
 # Compiler flags
 # -g and -O0 are for debugging
-CFLAGS = -std=c++11 -Wall -Wextra \
+# Using C++17 rather than 20 for wider compatibility
+CFLAGS = -std=c++17 \
+  -Wall -Wextra \
 	-I./src -I./src/lib \
   -Wno-unused-function \
 	-Wno-unused-parameter \
 	-Wno-unused-variable \
-	-g -O3
+	-g -O1
+	#-g -O0
 
 # Directories
 SRCDIR = ./src
@@ -28,7 +33,7 @@ DECODER_OBJ = $(DECODER_SRC:$(SRCDIR)/%.cpp=$(OBJDIR)/%.o)
 DECODER_TARGET = decoder
 
 ENCODER_SRC = $(SRCDIR)/main_encoder.cpp \
-	$(wildcard $(SRCDIR)/encoder/*.cpp) \
+	$(wildcard $(SRCDIR)/encoder2/*.cpp) \
 	$(BASE_SRC)
 ENCODER_OBJ = $(ENCODER_SRC:$(SRCDIR)/%.cpp=$(OBJDIR)/%.o)
 ENCODER_TARGET = encoder

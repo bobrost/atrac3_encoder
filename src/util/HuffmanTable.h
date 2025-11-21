@@ -6,8 +6,8 @@
 
 struct HuffmanEntry {
   int numBits; // number of bits
-  int code; // bitcode for the entry
-  int symbol; // output value
+  int bitCode; // bitcode for the entry
+  int value; // output value symbol
 };
 
 class HuffmanTable {
@@ -26,8 +26,11 @@ public:
   // Read consecutive values, and resize and fill the result array.
   // @return Whether all values were read successfully
   bool readCodes(IBitstreamReader& bitstream, int numCodes, std::vector<int>& result) const;
+
+  const HuffmanEntry* encode(int value) const;
 private:
-  // numBits -> code -> value
+  // numBits -> bitCode -> value
   std::map<int, std::map<int, int>> _values;
   std::vector<HuffmanEntry> _entries;
+  std::map<int, HuffmanEntry> _valueToEntry;
 };

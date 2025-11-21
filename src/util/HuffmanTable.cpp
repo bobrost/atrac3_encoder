@@ -6,19 +6,25 @@ HuffmanTable::HuffmanTable(const std::vector<HuffmanEntry>& entries) {
 
 void HuffmanTable::init(const std::vector<HuffmanEntry>& entries) {
   _entries = entries;
+
   _values.clear();
   int n = (int)entries.size();
   for (int i=0; i<n; ++i) {
     const HuffmanEntry& e = entries[i];
-    _values[e.numBits][e.code] = e.symbol;
+    _values[e.numBits][e.bitCode] = e.value;
+  }
+
+  _valueToEntry.clear();
+  for (const HuffmanEntry& e : _entries) {
+    _valueToEntry[e.value] = e;
   }
 }
 
-bool HuffmanTable::contains(int code, int numBits, int& resultValue) const {
+bool HuffmanTable::contains(int bitCode, int numBits, int& resultValue) const {
   const auto iter1 = _values.find(numBits);
   if (iter1 != _values.end()) {
     const std::map<int, int>& codes = iter1->second;
-    const auto iter2 = codes.find(code);
+    const auto iter2 = codes.find(bitCode);
     if (iter2 != codes.end()) {
       resultValue = iter2->second;
       return true;
@@ -29,12 +35,12 @@ bool HuffmanTable::contains(int code, int numBits, int& resultValue) const {
 
 bool HuffmanTable::readCode(IBitstreamReader& bitstream, int& resultValue) const {
   constexpr int kMaxBits = 8;
-  int code = 0;
+  int bitCode = 0;
 
   // Read the huffman code 1 bit at a time until it's a valid code
   for (int numBits=1; numBits <= kMaxBits; ++numBits) {
-    code = (code << 1) + bitstream.getBit();
-    if (contains(code, numBits, resultValue)) {
+    bitCode = (bitCode << 1) + bitstream.getBit();
+    if (contains(bitCode, numBits, resultValue)) {
       return true;
     }
   }
@@ -45,12 +51,12 @@ bool HuffmanTable::readCode(IBitstreamReader& bitstream, int& resultValue) const
 int HuffmanTable::readCode(IBitstreamReader& bitstream) const {
   constexpr int kMaxBits = 8;
   int resultValue = 0;
-  int code = 0;
+  int bitCode = 0;
 
   // Read the huffman code 1 bit at a time until it's a valid code
   for (int numBits=1; numBits<=kMaxBits; ++numBits) {
-    code = (code << 1) + bitstream.getBit();
-    if (contains(code, numBits, resultValue)) {
+    bitCode = (bitCode << 1) + bitstream.getBit();
+    if (contains(bitCode, numBits, resultValue)) {
       return resultValue;
     }
   }
@@ -65,4 +71,9 @@ bool HuffmanTable::readCodes(IBitstreamReader& bitstream, int numCodes, std::vec
     }
   }
   return true;
+}
+
+const HuffmanEntry* HuffmanTable::encode(int value) const {
+  const auto& iter = _valueToEntry.find(value);
+  return (iter != _valueToEntry.end() ? &(iter->second) : nullptr);
 }

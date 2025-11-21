@@ -75,7 +75,11 @@ namespace Atrac3 {
   // Scale for the QMF coefficients when decoding / combining
   constexpr float kQmfDecodingScale = 2.0f;
 
+  // Scale for the MDCT output when encoding: 1/sqrt(N), for N = 512
+  constexpr float kMdctEncodingScale = 0.04419417382f;
 
+  // Scale for the inverse MDCT output when decoding
+  constexpr float kMdctDecodingScale = -1.0f;
 
 
   // max tonal component groups per frame = 31
@@ -139,6 +143,9 @@ namespace Atrac3 {
 
     // Convert the given BFU block index to a corresponding range of frequency indices
     // within the full 1024 frequency spectrum, for encoding or decoding spectral components.
+    // @param blockIndex Which block to look up (0 to 31)
+    // @param resultStart Will be written with the starting frequency index (0 to 1023)
+    // @param resultSize Will be written with the number of frequencies in the block (8 to 128)
     bool getSpectralSubbandOffsets(int blockIndex, int& resultStart, int& resultSize) const;
 
 

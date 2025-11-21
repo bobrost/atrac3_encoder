@@ -93,6 +93,14 @@ void copyArrayValues(const FloatArray& source, int sourceOffset,
     copyArrayValues(&source[sourceOffset], &target[targetOffset], numValues);
 }
 
+
+void copyAndZeroPad(const ByteArray& source, uint8_t* target, size_t targetSize) {
+  memset(target, 0, targetSize);
+  size_t copySize = std::min(source.size(), targetSize);
+  memcpy(target, source.data(), copySize);
+}
+
+
 void addArrayValues(const float* source, float* target, int numValues) {
   for (int i=0; i<numValues; ++i) {
     target[i] += source[i];
@@ -184,28 +192,79 @@ void printArray(const char* label, const FloatArray& values) {
   printArray(label, values.data(), (int)values.size());
 }
 
-std::shared_ptr<ArrayPool> ArrayPool::create() {
-  return std::shared_ptr<ArrayPool>(new ArrayPool());
+void printBuffer(const std::vector<uint8_t>& buffer, size_t valuesPerLine) {
+  size_t numBytes = buffer.size();
+  for (size_t i=0; i<numBytes; ++i) {
+    if (i!=0 && i%valuesPerLine==0) printf("\n");
+    printf("%02x ", buffer[i]);
+  }
+  printf("\n");
 }
 
-FloatArrayPtr ArrayPool::get(std::size_t n) {
-  std::lock_guard<std::mutex> lock(_mutex);
-  auto& stack = _pool[n];
-  auto parentPool = shared_from_this();
+void append(const float* source, FloatArray& target, size_t numValues) {
+  if (numValues > 0) {
+    size_t startSize = target.size();
+    target.resize(startSize + numValues);
+    memcpy(&target[startSize], source, numValues * sizeof(float));
+  }
+}
+
+std::shared_ptr<ArrayPool> ArrayPool::_instance;
+
+std::shared_ptr<ArrayPool> ArrayPool::getInstance() {
+  if (auto result = _instance) {
+    return result;
+  } else {
+    printf("init array pool\n");
+    _instance = std::shared_ptr<ArrayPool>(new ArrayPool());
+    return _instance;
+  }
+}
+
+void ArrayPool::release() {
+  _instance.reset();
+}
+
+FloatArrayPtr ArrayPool::getFloats(std::size_t n) {
+  auto parentPool = getInstance();
+  std::lock_guard<std::mutex> lock(parentPool->_mutex);
+  auto& stack = parentPool->_floats[n];
   if (!stack.empty()) {
     auto arr = std::move(stack.top());
     stack.pop();
     return FloatArrayPtr(arr.release(), [parentPool, n](FloatArray* ptr) {
-      parentPool->recycle(n, ptr);
+      parentPool->recycleFloats(n, ptr);
     });
   } else {
     return FloatArrayPtr(new FloatArray(n), [parentPool, n](FloatArray* ptr) {
-      parentPool->recycle(n, ptr);
+      parentPool->recycleFloats(n, ptr);
     });
   }
 }
 
-void ArrayPool::recycle(std::size_t n, FloatArray* ptr) {
+void ArrayPool::recycleFloats(std::size_t n, FloatArray* ptr) {
   std::lock_guard<std::mutex> lock(_mutex);
-  _pool[n].emplace(ptr);
+  _floats[n].emplace(ptr);
+}
+
+ByteArrayPtr ArrayPool::getBytes(std::size_t n) {
+  auto parentPool = getInstance();
+  std::lock_guard<std::mutex> lock(parentPool->_mutex);
+  auto& stack = parentPool->_bytes[n];
+  if (!stack.empty()) {
+    auto arr = std::move(stack.top());
+    stack.pop();
+    return ByteArrayPtr(arr.release(), [parentPool, n](ByteArray* ptr) {
+      parentPool->recycleBytes(n, ptr);
+    });
+  } else {
+    return ByteArrayPtr(new ByteArray(n), [parentPool, n](ByteArray* ptr) {
+      parentPool->recycleBytes(n, ptr);
+    });
+  }
+}
+
+void ArrayPool::recycleBytes(std::size_t n, ByteArray* ptr) {
+  std::lock_guard<std::mutex> lock(_mutex);
+  _bytes[n].emplace(ptr);
 }

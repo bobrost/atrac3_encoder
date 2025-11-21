@@ -3,12 +3,10 @@
 #include <vector>
 #include <functional>
 #include <stack>
-// #include <memory>
-// #include <cstddef>
-// #include <mutex>
 
 
 using FloatArray = std::vector<float>;
+using ByteArray = std::vector<uint8_t>;
 
 FloatArray initArray(int n, const std::function<float(int i)>& fn);
 FloatArray floatArrayFromInt16(const int16_t* values, size_t n);
@@ -34,6 +32,8 @@ void copyArrayValues(const float* source, float* target, int numValues);
 void copyArrayValues(const FloatArray& source, int sourceOffset,
   FloatArray& target, int targetOffset, int numValues);
 
+void copyAndZeroPad(const ByteArray& source, uint8_t* target, size_t targetSize);
+
 void addArrayValues(const float* source, float* target, int numValues);
 
 bool isClose(const FloatArray& a, const FloatArray& b, float tolerance, size_t maxValues=~0);
@@ -50,6 +50,9 @@ float getMaxDifference(const FloatArray& a, const FloatArray& b, int offsetA, in
 
 void printArray(const char* label, const float* values, int numValues);
 void printArray(const char* label, const FloatArray& values);
+void printBuffer(const ByteArray& buffer, size_t valuesPerLine=16);
+
+void append(const float* source, FloatArray& target, size_t numValues);
 
 // Circular buffer for sample history
 class HistoryBuffer {
@@ -86,28 +89,42 @@ private:
 
 
 using FloatArrayPtr = std::shared_ptr<FloatArray>;
+using ByteArrayPtr = std::shared_ptr<ByteArray>;
 
 // A memory pool of float buffers. When all shared references to a buffer have
 // been released, the buffer automatically returns to the pool for later reuse.
 // The pool is most efficient when repeatedly requesting buffers of consistent sizes.
-class ArrayPool : public std::enable_shared_from_this<ArrayPool> {
+class ArrayPool { //: public std::enable_shared_from_this<ArrayPool> {
   public:
+    //static void init();
+    static void release();
 
     // Create a new ArrayPool, which may be used to get FloatArray buffers.
     // It will automatically delete itself once its shared pointer and all
     // of its created buffers have all released or gone out of scope.
-    static std::shared_ptr<ArrayPool> create();
+    //static std::shared_ptr<ArrayPool> create();
 
-    // Get a buffer of the requested size. (This is threadsafe).
+    // Get a float buffer of the requested size. (Threadsafe).
     // @param n Number of values in the buffer
     // @return A shared pointer to a buffer, which will automatically recycle
     //   back to the pool once all shared pointers have released.
-    FloatArrayPtr get(std::size_t n);
+    static FloatArrayPtr getFloats(std::size_t n);
+
+    // Get a byte buffer of the requested size. (Threadsafe)
+    // @param n Number of bytes in the buffer
+    // @return A shared pointer to a buffer, which will automatically recycle
+    //   back to the pool once all shared pointers have released.
+    static ByteArrayPtr getBytes(std::size_t n);
 
   private:
-    ArrayPool() = default;
-    void recycle(std::size_t n, FloatArray* ptr);
+    static std::shared_ptr<ArrayPool> getInstance();
+    static std::shared_ptr<ArrayPool> _instance;
 
-    std::unordered_map<std::size_t, std::stack<std::unique_ptr<FloatArray>>> _pool;
+    ArrayPool() = default;
+    void recycleFloats(std::size_t n, FloatArray* ptr);
+    void recycleBytes(std::size_t n, ByteArray* ptr);
+
+    std::unordered_map<std::size_t, std::stack<std::unique_ptr<FloatArray>>> _floats;
+    std::unordered_map<std::size_t, std::stack<std::unique_ptr<ByteArray>>> _bytes;
     std::mutex _mutex;
 };

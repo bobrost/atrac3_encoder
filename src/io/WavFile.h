@@ -18,11 +18,19 @@ struct WavFileInfo {
   uint32_t bytesPerSecond = 0;
   uint16_t blockAlign = 0;
 
+  // Optional additional data in the format chunk, used by some formats
+  std::vector<uint8_t> extraData;
 };
 
 bool readWavFile(const std::string& filename, WavFileInfo& resultInfo, std::vector<uint8_t>& resultAudioData);
 
 bool isCdQualityWavFile(const WavFileInfo& wavInfo);
+
+std::vector<uint8_t> createWavFileHeaders(const WavFileInfo& info, uint32_t audioDataPayloadSize);
+
+bool writeWavFileWithDataChunk(const std::string& filename,
+  WavFileInfo info, const std::vector<uint8_t>& dataChunk);
+
 
 // Class to write a simple PCM WAV file
 class WavWriter {

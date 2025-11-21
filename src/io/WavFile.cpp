@@ -139,14 +139,16 @@ namespace WavFileInternal {
     LogVerbose(kLogCategory, "  bits per sample = %d", result.bitsPerSample);
 
     // https://www.mmsp.ece.mcgill.ca/Documents/AudioFormats/WAVE/WAVE.html
+    // Additional payload has its 2-byte size at offset 16, and data starting at 18
     if (payloadSize >= 18) {
       uint16_t maxExtraFormatSize = static_cast<uint16_t>(payloadSize - 18);
       uint16_t extraFormatSize = IO::readUInt16(endian, payload, 16);
       LogVerbose(kLogCategory, "  extra format size = %d (expected %d)",
         extraFormatSize, maxExtraFormatSize);
       if (extraFormatSize <= maxExtraFormatSize) {
+        result.extraData.resize(extraFormatSize);
+        memcpy(result.extraData.data(), payload+18, extraFormatSize);
         resultNumBytesRead += (2 + extraFormatSize);
-        // TODO: additional payload starts at byte 18
       }
     }
     return resultNumBytesRead;
@@ -253,12 +255,16 @@ namespace WavFileInternal {
   // Write the standard 12-byte WAV RIFF file header
   // @param result Must be at least 12 bytes big
   // @return Total num bytes written
-  uint32_t writeRiffWavHeader(uint8_t* result, IO::Endian endian, uint32_t expectedAudioDataPayloadSize) {
+  uint32_t writeRiffWavHeader(uint8_t* result, IO::Endian endian, uint32_t fmtExtraPayloadSize, uint32_t expectedAudioDataPayloadSize) {
     // 4 bytes "RIFF" (little endian) or "RIFX" (big endian)
     strncpy((char*)(result), (endian == IO::Endian::Little ? "RIFF" : "RIFX"), 4);
 
     // 4 bytes uint32, (file size - 8)
     uint32_t expectedFileSize = kTotalHeadersSize + expectedAudioDataPayloadSize;
+    if (fmtExtraPayloadSize > 0) {
+      // Account for additional FMT chunk data, plus its 2-byte size marker
+      expectedFileSize += fmtExtraPayloadSize + 2;
+    }
     IO::writeUInt32(result+4, endian, expectedFileSize - 8);
 
     // 4 bytes "WAVE"
@@ -272,32 +278,51 @@ namespace WavFileInternal {
       IO::Endian endian,
       uint16_t numChannels, // 1=mono, 2=stereo
       uint32_t samplesPerSecond,
+      uint32_t bytesPerSecond = 0, // may be 0 to auto-calculate
       uint16_t audioDataFormat = 1, // 1 for PCM
       uint16_t bitsPerSample = 16, // assuming type 1 PCM 16-bit
-      uint16_t blockAlign = kInvalidBlockAlign
+      uint16_t blockAlign = kInvalidBlockAlign,
+      const std::vector<uint8_t> extraData = {}
       ) {
     
-    uint32_t bytesPerSecond =
-      static_cast<uint32_t>(bitsPerSample) *
-      static_cast<uint32_t>(numChannels) *
-      samplesPerSecond;
+    if (bytesPerSecond == 0) {
+      bytesPerSecond =
+        static_cast<uint32_t>(bitsPerSample) *
+        static_cast<uint32_t>(numChannels) *
+        samplesPerSecond;
+    }
     if (blockAlign == kInvalidBlockAlign) {
       blockAlign = numChannels * (bitsPerSample/8);
     }
     uint8_t* writeCursor = result;
 
+    // Write FMT chunk data
     // 2 bytes uint16 audio data format (1=PCM)
-    writeCursor = IO::writeUInt16(writeCursor, endian, audioDataFormat);
     // 2 bytes uint16 num channels
-    writeCursor = IO::writeUInt16(writeCursor, endian, numChannels);
     // 4 bytes uint32 sample rate
-    writeCursor = IO::writeUInt32(writeCursor, endian, samplesPerSecond);
     // 4 bytes uint32 byte rate, total sample bytes per second (all channels)
-    writeCursor = IO::writeUInt32(writeCursor, endian, bytesPerSecond);
     // 2 bytes uint16 block align, total bytes per sample (all channels)
-    writeCursor = IO::writeUInt16(writeCursor, endian, blockAlign);
     // 2 bytes uint16 bits per sample (per channel)
+    writeCursor = IO::writeUInt16(writeCursor, endian, audioDataFormat);
+    writeCursor = IO::writeUInt16(writeCursor, endian, numChannels);
+    writeCursor = IO::writeUInt32(writeCursor, endian, samplesPerSecond);
+    writeCursor = IO::writeUInt32(writeCursor, endian, bytesPerSecond);
+    writeCursor = IO::writeUInt16(writeCursor, endian, blockAlign);
     writeCursor = IO::writeUInt16(writeCursor, endian, bitsPerSample);
+    if (!extraData.empty()) {
+      writeCursor = IO::writeUInt16(writeCursor, endian, static_cast<uint16_t>(extraData.size()));
+      memcpy(writeCursor, extraData.data(), extraData.size());
+      writeCursor += extraData.size();
+    }
+
+    LogVerbose(kLogCategory, "WAV Format chunk - write:");
+    LogVerbose(kLogCategory, "  audio format = %d (hex %x)", audioDataFormat, audioDataFormat);
+    LogVerbose(kLogCategory, "  num channels = %d", numChannels);
+    LogVerbose(kLogCategory, "  sample rate = %d", samplesPerSecond);
+    LogVerbose(kLogCategory, "  byte rate = %d", bytesPerSecond);
+    LogVerbose(kLogCategory, "  block align = %d", blockAlign);
+    LogVerbose(kLogCategory, "  bits per sample = %d", bitsPerSample);
+    LogVerbose(kLogCategory, "  extra payload = %d bytes", (int)extraData.size());
     return (writeCursor - result); //16;
   }
 
@@ -313,7 +338,7 @@ namespace WavFileInternal {
     uint8_t tempBuffer[44];
     uint32_t numBytes = 0;
 
-    if (writeRiffWavHeader(tempBuffer, endian, expectedAudioDataSizeBytes) != kRiffWavHeaderSize ||
+    if (writeRiffWavHeader(tempBuffer, endian, expectedAudioDataSizeBytes, 0) != kRiffWavHeaderSize ||
       !file.append(tempBuffer, kRiffWavHeaderSize)) {
       return false;
     }
@@ -368,13 +393,16 @@ bool readWavFile(const std::string& filename, WavFileInfo& resultInfo, std::vect
     LogError(kLogCategory, "Unable to locate WAV audio data");
     return false;
   }
+  resultInfo.audioDataOffset = file.getReadOffset();
+  resultInfo.audioDataSize = audioDataPayloadSize;
+  LogVerbose(kLogCategory, "WAV audio data offset %d, size %d", (int)resultInfo.audioDataOffset, (int)resultInfo.audioDataSize);
+
   if (file.readNext(audioDataPayloadSize, resultAudioData) != audioDataPayloadSize) {
     LogError(kLogCategory, "Unable to read WAV audio data buffer");
     return false;
   }
   return true;
 }
-
 
 
 WavWriter::~WavWriter() {
@@ -495,3 +523,126 @@ int16_t WavWriter::normalizedToSigned(float v) const {
 }
 
 
+/*
+std::vector<uint8_t> createWavFileHeader(const WavFileInfo& info) {
+  std::vector<uint8_t> result;
+
+  info.*/
+  /*
+    const IO::Endian endian = info.endian;
+  const uint32_t dataChunkPayloadSize = static_cast<uint32_t>(dataChunk.size());
+
+  // 44 byte headers:
+  // - 12 byte RIFF WAV header
+  // - 8 byte FMT chunk header
+  // - 16 byte FMT chunk data
+  // - 8 byte DATA chunk header
+  uint8_t headers[WavFileInternal::kTotalHeadersSize];
+  uint8_t* writeTarget = headers;
+  writeTarget += WavFileInternal::writeRiffWavHeader(writeTarget, endian, dataChunkPayloadSize);
+  writeTarget += WavFileInternal::writeChunkHeader(writeTarget, endian,
+    WavFileInternal::kChunkTypeFmt, WavFileInternal::kFmtChunkMinPayloadSize);
+  writeTarget += WavFileInternal::writeFmtChunkPayload(writeTarget, endian,
+    info.numChannels, info.samplesPerSecond, info.audioDataFormat, info.bitsPerSample, info.blockAlign);
+  writeTarget += WavFileInternal::writeChunkHeader(writeTarget, endian,
+    WavFileInternal::kChunkTypeData, dataChunkPayloadSize);
+    */
+//}
+
+std::vector<uint8_t> createWavFileHeaders(const WavFileInfo& info, uint32_t audioDataPayloadSize) {
+
+  uint32_t fmtAdditionalSize = (info.extraData.empty() ? 0 : 2 + static_cast<uint32_t>(info.extraData.size()));
+  uint32_t fmtMinPayloadSize = 16;
+  uint32_t fmtTotalPayloadSize = fmtMinPayloadSize + fmtAdditionalSize;
+  uint32_t totalHeadersSize = 44 + fmtAdditionalSize;
+  uint32_t totalFileSize = totalHeadersSize + audioDataPayloadSize;
+
+  std::vector<uint8_t> headers(totalHeadersSize);
+  uint8_t* writeCursor = headers.data();
+  //size_t writeOffset = 0;
+  IO::Endian endian = info.endian;
+
+  // 12 byte RIFF WAV header:
+  // - 4 bytes "RIFF" (little endian) or "RIFX" (big endian)
+  // - 4 bytes uint32, (file size - 8)
+  // - 4 bytes "WAVE"
+  strncpy((char*)(writeCursor), (endian == IO::Endian::Little ? "RIFF" : "RIFX"), 4);
+  IO::writeUInt32(writeCursor+4, endian, totalFileSize);// TODO: This should be (totalFileSize-8), but some utilities output the total size itself
+  strncpy((char*)(writeCursor+8), "WAVE", 4);
+  writeCursor += 12;
+
+  // 8 byte FMT chunk header:
+  // - 4 bytes "fmt "
+  // - 4 bytes payload size
+  strncpy((char*)writeCursor, "fmt ", 4);
+  writeCursor = IO::writeUInt32(writeCursor+4, endian,  fmtTotalPayloadSize);
+
+  // 16 byte standard FMT chunk payload
+  // - 2 bytes uint16 audio data format (1=PCM)
+  // - 2 bytes uint16 num channels
+  // - 4 bytes uint32 sample rate
+  // - 4 bytes uint32 byte rate, total sample bytes per second (all channels)
+  // - 2 bytes uint16 block align, total bytes per sample (all channels)
+  // - 2 bytes uint16 bits per sample (per channel)
+  writeCursor = IO::writeUInt16(writeCursor, endian, info.audioDataFormat);
+  writeCursor = IO::writeUInt16(writeCursor, endian, info.numChannels);
+  writeCursor = IO::writeUInt32(writeCursor, endian, info.samplesPerSecond);
+  writeCursor = IO::writeUInt32(writeCursor, endian, info.bytesPerSecond);
+  writeCursor = IO::writeUInt16(writeCursor, endian, info.blockAlign);
+  writeCursor = IO::writeUInt16(writeCursor, endian, info.bitsPerSample);
+
+  // Additional FMT data (if needed)
+  // - 2 bytes extra payload size
+  // - (variable) extra payload
+  if (!info.extraData.empty()) {
+    size_t extraDataSize = info.extraData.size();
+    writeCursor = IO::writeUInt16(writeCursor, endian, static_cast<uint16_t>(extraDataSize));
+    memcpy(writeCursor, info.extraData.data(), extraDataSize);
+    writeCursor += extraDataSize;
+  }
+
+  // 8 byte DATA chunk header
+  // - 4 bytes "data"
+  // - 4 bytes payload size
+  strncpy((char*)writeCursor, "data", 4);
+  writeCursor = IO::writeUInt32(writeCursor+4, endian,  audioDataPayloadSize);
+  printf("wrote %d total header bytes, expected %d\n", (int)(writeCursor-headers.data()), totalHeadersSize);
+
+  return headers;
+}
+
+bool writeWavFileWithDataChunk(const std::string& filename,
+    WavFileInfo info, const std::vector<uint8_t>& dataChunk) {
+  IO::FileWriter file(filename);
+  if (!file.isOpen()) {
+    return false;
+  }
+  /*
+  const IO::Endian endian = info.endian;
+  const uint32_t dataChunkPayloadSize = static_cast<uint32_t>(dataChunk.size());
+
+  // 44 byte headers:
+  // - 12 byte RIFF WAV header
+  // - 8 byte FMT chunk header
+  // - 16 byte FMT chunk data
+  // - 8 byte DATA chunk header
+  size_t additionalFmtSize = (info.extraPayload.empty() ? 0 : info.extraPayload.size() + 2);
+  size_t fmtChunkPayloadSize = WavFileInternal::kFmtChunkMinPayloadSize + additionalFmtSize;
+  size_t totalHeaderSize = WavFileInternal::kTotalHeadersSize + additionalFmtSize;
+  std::vector<uint8_t> headers(totalHeaderSize);
+  uint8_t* writeTarget = headers.data();
+  writeTarget += WavFileInternal::writeRiffWavHeader(writeTarget, endian, dataChunkPayloadSize, (uint32_t)info.extraPayload.size());
+  writeTarget += WavFileInternal::writeChunkHeader(writeTarget, endian,
+    WavFileInternal::kChunkTypeFmt, fmtChunkPayloadSize);
+  writeTarget += WavFileInternal::writeFmtChunkPayload(writeTarget, endian,
+    info.numChannels, info.samplesPerSecond, info.bytesPerSecond,
+    info.audioDataFormat, info.bitsPerSample, info.blockAlign,
+    info.extraPayload);
+  writeTarget += WavFileInternal::writeChunkHeader(writeTarget, endian,
+    WavFileInternal::kChunkTypeData, dataChunkPayloadSize);
+  size_t actualHeadersSize = (writeTarget - headers.data());
+  printf("Wrote %d header bytes\n", (int)actualHeadersSize);
+*/
+  std::vector<uint8_t> headers = createWavFileHeaders(info, static_cast<uint32_t>(dataChunk.size()));
+  return (file.append(headers) && file.append(dataChunk));
+}
