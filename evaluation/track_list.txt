@@ -1,0 +1,57 @@
+# Source tracks to use for generating the 5 minute test audio.
+# filename | start | duration
+
+# Woodwind harmonics, fast transient clarinet runs
+Carl Maria von Weber - Concerto No 1 F Minor - Allegro.flac | 00:02:04 | 15
+
+# Stable tonality, slow moving harmonics, natural reverb
+Chant - Puer natus est nobis.flac | 00:01:15 | 15
+
+# Sharp transients, pre-echo test
+Fleetwood Mac - The Chain.flac | 00:03:03 | 15
+
+# Industrial transients, busy midrange
+Nine Inch Nails - Closer.flac | 00:01:14 | 15
+
+# Bright Female Vocal Sibilance (HF overload)
+Alanis Morissette - Ironic.flac | 00:00:40 | 15
+
+# Vocal layering, spectral balance, low-frequency timing
+Lauryn Hill - Doo Wop (That Thing).flac | 00:00:52 | 15
+
+# Timbral integrity, noise floor issues
+Digable Planets - Rebirth of Slick (Cool Like Dat).flac | 00:00:23 | 15
+
+# Vinyl crackle + piano loop + punchy kick. sustained noise, transient events
+DJ Shadow - Building Steam With a Grain of Salt.flac | 00:00:48 | 15
+
+# Dense Distortion (masking model challenge)
+Metallica - Nothing Else Matters.flac | 00:03:28 | 15
+#TODO pick a different clip
+
+# Fast Electronic Edges (metallic motion), vocoder and glitchy
+Daft Punk - Harder Better Faster Stronger.flac | 00:00:52 | 15
+
+# Airy Cymbals + Wide Pads (HF chaos)
+Madonna - Ray of Light.flac | 00:00:38 | 15
+
+# Pure-tone + soft harmonics (tonality test)
+Cocteau Twins - Heaven or Las Vegas.flac | 00:00:18 | 15
+
+# Transient drum hit, loud guitars
+Nirvana - Smells Like Teen Spirit.flac | 00:00:59 | 15
+
+# Orchestral swell + intimate vocal — dynamic contrast
+Bjork - Joga.flac | 00:00:55 | 15
+
+# Electronic energy + HF noise + stereo movement
+The Crystal Method - Busy Child.flac | 00:00:44 | 15
+
+# Electronic transients + gritty drums
+The Chemical Brothers - Block Rockin Beats.flac | 00:00:20 | 15
+
+# Polyrhythmic bass + sharp transients, tests attack clarity and stereo coherence
+Tool - Schism.flac | 00:00:38 | 15
+
+# Wide panned guitars + airy vocal, stereo width, HF sheen
+Pixies - Where Is My Mind.flac | 00:00:30 | 15

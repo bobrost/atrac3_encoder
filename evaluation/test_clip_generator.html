@@ -1,0 +1,595 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>FFmpeg Test Track Command Generator</title>
+<style>
+  body {
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    margin: 1.5rem;
+    background: #f5f5f5;
+    color: #222;
+  }
+  h1 { font-size: 1.5rem; margin-bottom: 0.5rem; }
+  h2 { font-size: 1.1rem; margin-top: 1.5rem; margin-bottom: 0.25rem; }
+
+  textarea, input { font-family: "Menlo", "Consolas", monospace; }
+  textarea {
+    width: 100%;
+    min-height: 10rem;
+    box-sizing: border-box;
+    padding: 0.5rem;
+    resize: vertical;
+  }
+  .controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1rem;
+    align-items: top;
+    margin: 0.5rem 0 0.5rem;
+  }
+  .small-note { font-size: 0.75rem; color: #555; }
+
+  .control-group {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+  .inline { flex-direction: row; align-items: center; gap: 0.5rem; }
+  label { font-size: 0.85rem; }
+  input[type="number"], input[type="text"], select {
+    padding: 0.25rem 0.4rem;
+  }
+  .control-group .small-note {
+    width:15rem;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-top: 0.5rem;
+    background: #fff;
+  }
+  th, td {
+    border: 1px solid #ddd;
+    padding: 0.3rem 0.4rem;
+    /*text-align: right;*/
+    font-size: 0.8rem;
+    white-space: nowrap;
+  }
+  th {
+    background: #eee;
+  }
+  tbody tr:nth-child(even) {
+    background: #fafafa;
+  }
+  .output-area {
+    position: relative;
+  }
+  .output-area textarea {
+    min-height: 6rem;
+    background: #111;
+    color: #eee;
+    font-family: "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  }
+  .copy-btn {
+    position: absolute;
+    top: 0.4rem;
+    right: 0.4rem;
+    padding: 0.2rem 0.5rem;
+    font-size: 0.75rem;
+    cursor: pointer;
+  }
+  .error {
+    color: #b00020;
+    font-size: 0.85rem;
+    margin-top: 0.25rem;
+  }
+  .muted {
+    color: #666;
+    font-size: 0.85rem;
+  }
+  .drop-hint {
+    margin-top: 0.25rem;
+    font-size: 0.8rem;
+    color: #555;
+  }
+  .drag-over {
+    outline: 2px dashed #007acc;
+    outline-offset: 4px;
+  }
+  #boundaryMode {width:10rem;}
+  #fadeMs {width:5rem;}
+  #outputName {width:12rem;}
+  #ffmpegOutput {height:15rem;}
+
+
+</style>
+</head>
+<body>
+<h1>FFmpeg Test Track Command Generator</h1>
+<p>
+  This utility generates an ffmpeg command to concatenate clips from multiple source audio tracks
+  into a single output audio track.
+</p>
+
+<h2>Clip Manifest</h2>
+<p class="muted">
+  Manifest format: one clip per line, with fields separated by <strong>|</strong> or commas<br>
+  <code>file.flac | startTime | durationSeconds</code><br>
+  Times can be seconds (e.g. <code>45.5</code>) or <code>HH:MM:SS[.ms]</code>. Lines starting with <code>#</code> are ignored.<br>
+  <br>
+  Edit the clip manifest below, or drag-and-drop a text file manifest.
+</p>
+<textarea id="manifestInput" spellcheck="false">
+# Source tracks to use for generating the 5 minute test audio.
+# filename | start | duration
+
+# Woodwind harmonics, fast transient clarinet runs
+Carl Maria von Weber - Concerto No 1 F Minor - Allegro.flac | 00:02:04 | 15
+
+# Stable tonality, slow moving harmonics, natural reverb
+Chant - Puer natus est nobis.flac | 00:01:15 | 15
+
+# Sharp transients, pre-echo test
+Fleetwood Mac - The Chain.flac | 00:03:03 | 15
+
+# Industrial transients, busy midrange
+Nine Inch Nails - Closer.flac | 00:01:14 | 15
+
+# Bright Female Vocal Sibilance (HF overload)
+Alanis Morissette - Ironic.flac | 00:00:40 | 15
+
+# Vocal layering, spectral balance, low-frequency timing
+Lauryn Hill - Doo Wop (That Thing).flac | 00:00:52 | 15
+
+# Timbral integrity, noise floor issues
+Digable Planets - Rebirth of Slick (Cool Like Dat).flac | 00:00:23 | 15
+
+# Vinyl crackle + piano loop + punchy kick. sustained noise, transient events
+DJ Shadow - Building Steam With a Grain of Salt.flac | 00:00:48 | 15
+
+# Dense Distortion (masking model challenge)
+Metallica - Nothing Else Matters.flac | 00:03:28 | 15
+#TODO pick a different clip
+
+# Fast Electronic Edges (metallic motion), vocoder and glitchy
+Daft Punk - Harder Better Faster Stronger.flac | 00:00:52 | 15
+
+# Airy Cymbals + Wide Pads (HF chaos)
+Madonna - Ray of Light.flac | 00:00:38 | 15
+
+# Pure-tone + soft harmonics (tonality test)
+Cocteau Twins - Heaven or Las Vegas.flac | 00:00:18 | 15
+
+# Transient drum hit, loud guitars
+Nirvana - Smells Like Teen Spirit.flac | 00:00:59 | 15
+
+# Orchestral swell + intimate vocal — dynamic contrast
+Bjork - Joga.flac | 00:00:55 | 15
+
+# Electronic energy + HF noise + stereo movement
+The Crystal Method - Busy Child.flac | 00:00:44 | 15
+
+# Electronic transients + gritty drums
+The Chemical Brothers - Block Rockin Beats.flac | 00:00:20 | 15
+
+# Polyrhythmic bass + sharp transients, tests attack clarity and stereo coherence
+Tool - Schism.flac | 00:00:38 | 15
+
+# Wide panned guitars + airy vocal, stereo width, HF sheen
+Pixies - Where Is My Mind.flac | 00:00:30 | 15
+</textarea>
+<div id="parseError" class="error"></div>
+
+<h2>Options</h2>
+<div class="controls">
+  <div class="control-group">
+    <label for="boundaryMode"><strong>Boundary handling</strong></label>
+    <select id="boundaryMode">
+      <option value="cut">Pure cut (no fades)</option>
+      <option value="crossfade" selected>Crossfade between clips</option>
+      <option value="fadeIo">Fade out–in at boundaries</option>
+    </select>
+    <div class="small-note">
+      Crossfade reduces overall length by (N−1)×fade duration.
+    </div>
+  </div>
+
+  <div class="control-group">
+    <label for="fadeMs"><strong>Fade / crossfade duration (ms)</strong></label>
+    <input type="number" id="fadeMs" value="50" min="0" step="10">
+    <div class="small-note">
+      Used for crossfade and fade out–in. Clamped if too long for any clip.
+    </div>
+  </div>
+
+  <div class="control-group">
+    <label for="outputName"><strong>Output WAV filename</strong></label>
+    <input type="text" id="outputName" value="test_mix_44100_16bit.wav">
+  </div>
+</div>
+<div class="controls">
+  <div class="control-group inline">
+    <input type="checkbox" id="multilineCmd" checked>
+    <label for="multilineCmd">Format ffmpeg command with line breaks (<code>\</code> continuation)</label>
+  </div>
+</div>
+
+<h2>Parsed Clips</h2>
+<div class="small-note">
+All times are shown as <code>HH:mm:ss.mmm</code>. “Output start” is the clip’s start time in the generated output (taking crossfades into account).
+</div>
+<table>
+  <thead>
+    <tr>
+      <th>#</th>
+      <th>Filename</th>
+      <th>Clip start</th>
+      <th>Clip duration</th>
+      <th>Clip end</th>
+      <th>Output start</th>
+    </tr>
+  </thead>
+  <tbody id="clipTableBody">
+    <!-- rows inserted by JS -->
+  </tbody>
+</table>
+
+<h2>Generated ffmpeg Command</h2>
+<div class="small-note">
+The output is a single 44.1 kHz, 16-bit stereo PCM WAV file (<code>-ar 44100 -ac 2 -c:a pcm_s16le</code>).
+</div>
+<div class="output-area">
+  <textarea id="ffmpegOutput" readonly></textarea>
+  <button class="copy-btn" id="copyButton">Copy</button>
+</div>
+
+<script>
+(function() {
+
+  function createElement(parent, tag, textContent) {
+    const el = document.createElement(tag);
+    if (textContent) {el.textContent = textContent;}
+    parent.appendChild(el);
+    return el;
+  }
+
+  const manifestInput = document.getElementById('manifestInput');
+  const boundaryModeSelect = document.getElementById('boundaryMode');
+  const fadeMsInput = document.getElementById('fadeMs');
+  const outputNameInput = document.getElementById('outputName');
+  const multilineCheckbox = document.getElementById('multilineCmd');
+  const parseErrorEl = document.getElementById('parseError');
+  const clipTableBody = document.getElementById('clipTableBody');
+  const ffmpegOutput = document.getElementById('ffmpegOutput');
+  const copyButton = document.getElementById('copyButton');
+
+  function parseTimeToMs(str) {
+    const s = (str || '').trim();
+    if (!s) return NaN;
+
+    // Pure seconds (or seconds.mmm)
+    if (/^\d+(\.\d+)?$/.test(s)) {
+      return Math.round(parseFloat(s) * 1000);
+    }
+
+    const parts = s.split(':');
+    let h = 0, m = 0, secStr = '0';
+
+    if (parts.length === 3) {
+      h = parseInt(parts[0], 10) || 0;
+      m = parseInt(parts[1], 10) || 0;
+      secStr = parts[2];
+    } else if (parts.length === 2) {
+      h = 0;
+      m = parseInt(parts[0], 10) || 0;
+      secStr = parts[1];
+    } else if (parts.length === 1) {
+      h = 0;
+      m = 0;
+      secStr = parts[0];
+    } else {
+      return NaN;
+    }
+
+    const sec = parseFloat(secStr);
+    if (isNaN(sec)) return NaN;
+
+    const totalMs = Math.round(((h * 60 + m) * 60 + sec) * 1000);
+    return totalMs;
+  }
+
+  function formatMs(ms) {
+    if (!isFinite(ms) || ms < 0) ms = 0;
+    ms = Math.round(ms);
+    const totalSeconds = Math.floor(ms / 1000);
+    const millis = ms % 1000;
+    const hours = Math.floor(totalSeconds / 3600);
+    const minutes = Math.floor((totalSeconds % 3600) / 60);
+    const seconds = totalSeconds % 60;
+
+    const h = String(hours).padStart(2, '0');
+    const m = String(minutes).padStart(2, '0');
+    const s = String(seconds).padStart(2, '0');
+    const msStr = String(millis).padStart(3, '0');
+    const hmsStr = `${h}:${m}:${s}`;
+    return (millis == 0 ? hmsStr : `${hmsStr}.${msStr}`);
+  }
+
+  function shellEscape(str) {
+    // Simple double-quote escaping for typical shells
+    return '"' + String(str).replace(/(["\\$`])/g, '\\$1') + '"';
+  }
+
+  function parseManifest(text) {
+    const lines = text.split(/\r?\n/);
+    const clips = [];
+    const errors = [];
+
+    lines.forEach((line, idx) => {
+      const raw = line;
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) return;
+
+      const parts = trimmed.split(/[\t,|]+/).map(p => p.trim()).filter(Boolean);
+      if (parts.length < 3) {
+        errors.push(`Line ${idx + 1}: expected "filename, start, duration"`);
+        return;
+      }
+
+      const file = parts[0];
+      const startMs = parseTimeToMs(parts[1]);
+      const durMs = parseTimeToMs(parts[2]);
+
+      if (!file) {
+        errors.push(`Line ${idx + 1}: missing filename`);
+        return;
+      }
+      if (isNaN(startMs)) {
+        errors.push(`Line ${idx + 1}: invalid start time "${parts[1]}"`);
+        return;
+      }
+      if (isNaN(durMs) || durMs <= 0) {
+        errors.push(`Line ${idx + 1}: invalid duration "${parts[2]}"`);
+        return;
+      }
+
+      clips.push({
+        index: clips.length,
+        file,
+        startMs,
+        durMs,
+        endMs: startMs + durMs
+      });
+    });
+
+    return { clips, errors };
+  }
+
+  function buildFilterComplex(clips, boundaryMode, fadeSecForMode) {
+    if (clips.length === 0) return { filter: '', outputLabel: '' };
+
+    const lines = [];
+    const n = clips.length;
+
+    // 1. Trim each input into [c0], [c1], ...
+    for (let i = 0; i < n; i++) {
+      const c = clips[i];
+      const sSec = (c.startMs / 1000);
+      const eSec = ((c.startMs + c.durMs) / 1000);
+      const durSec = (c.durMs / 1000);
+      let chain = `[${i}:a]atrim=start=${sSec.toFixed(3)}:end=${eSec.toFixed(3)},asetpts=PTS-STARTPTS`;
+
+      if (boundaryMode === 'fadeIo' && fadeSecForMode > 0) {
+        const maxFade = Math.max(0, Math.min(fadeSecForMode, durSec / 2 - 0.001));
+        if (maxFade > 0) {
+          const outStart = durSec - maxFade;
+          chain += `,afade=t=in:st=0:d=${maxFade.toFixed(3)},afade=t=out:st=${outStart.toFixed(3)}:d=${maxFade.toFixed(3)}`;
+        }
+      }
+
+      chain += `[c${i}]`;
+      lines.push(chain);
+    }
+
+    if (n === 1) {
+      lines.push(`[c0]anull[aout]`);
+      return { filter: lines.join(';'), outputLabel: 'aout' };
+    }
+
+    if (boundaryMode === 'crossfade' && fadeSecForMode > 0) {
+      const xf = fadeSecForMode;
+      let prevLabel = 'c0';
+      for (let i = 1; i < n; i++) {
+        const outLabel = (i === n - 1) ? 'aout' : `x${i}`;
+        lines.push(`[${prevLabel}][c${i}]acrossfade=d=${xf.toFixed(3)}:curve1=tri:curve2=tri[${outLabel}]`);
+        prevLabel = outLabel;
+      }
+      return { filter: lines.join(';'), outputLabel: 'aout' };
+    }
+
+    // Pure cut (concat) or fadeIo (already faded per-clip) -> concat
+    let concatInputs = '';
+    for (let i = 0; i < n; i++) {
+      concatInputs += `[c${i}]`;
+    }
+    lines.push(`${concatInputs}concat=n=${n}:v=0:a=1[aout]`);
+    return { filter: lines.join(';'), outputLabel: 'aout' };
+  }
+
+  // Update the table and the ffmpeg code output
+  function rebuild() {
+    const manifestText = manifestInput.value;
+    const boundaryMode = boundaryModeSelect.value;
+    const fadeMsRaw = parseFloat(fadeMsInput.value);
+    const fadeMs = isNaN(fadeMsRaw) || fadeMsRaw < 0 ? 0 : fadeMsRaw;
+    const fadeSec = fadeMs / 1000.0;
+    const outputName = outputNameInput.value || 'test_mix_44100_16bit.wav';
+    const multiline = multilineCheckbox.checked;
+
+    const { clips, errors } = parseManifest(manifestText);
+
+    // Compute effective crossfade duration if needed (limit by shortest clip)
+    let crossfadeSecUsed = 0;
+    if (boundaryMode === 'crossfade' && clips.length > 1 && fadeSec > 0) {
+      let minDurSec = Infinity;
+      for (const c of clips) {
+        const durSec = c.durMs / 1000.0;
+        if (durSec < minDurSec) minDurSec = durSec;
+      }
+      crossfadeSecUsed = Math.max(0, Math.min(fadeSec, minDurSec / 2 - 0.001));
+    }
+
+    // Build output start times
+    let outputStartMs = [];
+    let runningMs = 0;
+    for (let i = 0; i < clips.length; i++) {
+      outputStartMs[i] = runningMs;
+      if (boundaryMode === 'crossfade' && crossfadeSecUsed > 0 && i < clips.length) {
+        runningMs += clips[i].durMs - crossfadeSecUsed * 1000;
+      } else {
+        runningMs += clips[i].durMs;
+      }
+    }
+
+    // Update parse errors
+    parseErrorEl.textContent = (errors.length > 0 ? errors.join(' | ') : '');
+
+    // Update table
+    clipTableBody.innerHTML = '';
+    if (clips.length === 0) {
+      const td = createElement(createElement(clipTableBody, 'tr'), 'td');
+      td.colSpan = 5;
+      td.textContent = 'No valid clips parsed.';
+      td.style.textAlign = 'center';
+    } else {
+      clips.forEach((c, i) => {
+        const tr = createElement(clipTableBody, 'tr');
+        createElement(tr, 'td', (i + 1).toString());//.style.textAlign = 'center';
+        createElement(tr, 'td', c.file);
+        createElement(tr, 'td', formatMs(c.startMs));
+        createElement(tr, 'td', formatMs(c.durMs));
+        createElement(tr, 'td', formatMs(c.endMs));
+        createElement(tr, 'td', formatMs(outputStartMs[i]));
+      });
+    }
+
+    // Build ffmpeg command
+    if (clips.length === 0) {
+      ffmpegOutput.value = '';
+      return;
+    }
+
+    // Inputs
+    const parts = ['ffmpeg'];
+
+    // You can add -y if you want overwrite by default:
+    // parts.push('-y');
+
+    clips.forEach(c => {
+      parts.push('-i');
+      parts.push(shellEscape(c.file));
+    });
+
+    let fadeSecForMode = fadeSec;
+    if (boundaryMode === 'crossfade') {
+      fadeSecForMode = crossfadeSecUsed; // already clamped
+    }
+
+    const { filter, outputLabel } = buildFilterComplex(clips, boundaryMode, fadeSecForMode);
+
+    if (filter && outputLabel) {
+      parts.push('-filter_complex');
+      parts.push(shellEscape(filter));
+      parts.push('-map');
+      parts.push(`[${outputLabel}]`);
+    }
+
+    // Output format: 44.1k, 16-bit stereo PCM
+    parts.push('-ar');
+    parts.push('44100');
+    parts.push('-ac');
+    parts.push('2');
+    parts.push('-c:a');
+    parts.push('pcm_s16le');
+    parts.push(shellEscape(outputName));
+
+    let cmd;
+    if (multiline) {
+      // Group tokens into lines more readably
+      const lineParts = [];
+      let current = parts[0];
+
+      for (let i = 1; i < parts.length; i++) {
+        const token = parts[i];
+        // Heuristic: break lines before options (starting with '-') and some big things
+        if (token.startsWith('-')) {
+          current += ' \\\n  ' + token;
+        } else {
+          current += ' ' + token;
+        }
+      }
+      cmd = current;
+    } else {
+      cmd = parts.join(' ');
+    }
+
+    ffmpegOutput.value = cmd;
+  }
+
+  // Event listeners
+  manifestInput.addEventListener('input', rebuild);
+  boundaryModeSelect.addEventListener('change', rebuild);
+  fadeMsInput.addEventListener('input', rebuild);
+  outputNameInput.addEventListener('input', rebuild);
+  multilineCheckbox.addEventListener('change', rebuild);
+
+  // Copy button
+  copyButton.addEventListener('click', () => {
+    ffmpegOutput.select();
+    ffmpegOutput.setSelectionRange(0, ffmpegOutput.value.length);
+    try {
+      document.execCommand('copy');
+    } catch (e) {
+      // ignore
+    }
+  });
+
+  // Drag & drop manifest file
+  const dropTarget = document.body;
+
+  function setDragOver(on) {
+    if (on) dropTarget.classList.add('drag-over');
+    else dropTarget.classList.remove('drag-over');
+  }
+
+  dropTarget.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    setDragOver(true);
+  });
+
+  dropTarget.addEventListener('dragleave', (e) => {
+    if (e.target === dropTarget) {
+      setDragOver(false);
+    }
+  });
+
+  dropTarget.addEventListener('drop', (e) => {
+    e.preventDefault();
+    setDragOver(false);
+    const file = e.dataTransfer.files && e.dataTransfer.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      manifestInput.value = reader.result;
+      rebuild();
+    };
+    reader.readAsText(file);
+  });
+
+  // Initial build
+  rebuild();
+})();
+</script>
+</body>
+</html>
