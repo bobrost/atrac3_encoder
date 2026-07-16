@@ -23,7 +23,7 @@ OBJDIR = ./build
 define BASE_SRC
 $(wildcard $(SRCDIR)/io/*.cpp) \
 $(wildcard $(SRCDIR)/util/*.cpp) \
-$(wildcard $(SRCDIR)/audio/*.cpp) \
+$(wildcard $(SRCDIR)/dsp/*.cpp) \
 $(wildcard $(SRCDIR)/atrac/*.cpp) \
 $(wildcard $(SRCDIR)/evaluation/*.cpp)
 endef

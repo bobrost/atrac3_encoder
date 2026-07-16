@@ -1,6 +1,6 @@
 #include "TestRunner.h"
 #include "util/ArrayUtil.h"
-#include "audio/FFT.h"
+#include "dsp/FFT.h"
 #include <cmath>
 
 namespace {

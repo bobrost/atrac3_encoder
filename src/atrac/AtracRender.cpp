@@ -1,5 +1,5 @@
 #include "AtracRender.h"
-#include "audio/DCT.h"
+#include "dsp/DCT.h"
 #include <cmath>
 
 namespace {

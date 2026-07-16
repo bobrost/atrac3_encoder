@@ -9,8 +9,8 @@
 #include "util/ArrayUtil.h"
 #include "util/StringUtil.h"
 
-#include "audio/DCT.h"
-#include "audio/QMF.h"
+#include "dsp/DCT.h"
+#include "dsp/QMF.h"
 
 #include <memory>
 

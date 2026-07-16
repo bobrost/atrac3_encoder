@@ -8,8 +8,8 @@
 // #include "io/AudioSource.h"
 #include "util/Logging.h"
 #include "util/Stopwatch.h"
-#include "audio/QMF.h"
-#include "audio/DCT.h"
+#include "dsp/QMF.h"
+#include "dsp/DCT.h"
 #include <array>
 
 namespace Encoder2 {

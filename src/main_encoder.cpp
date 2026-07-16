@@ -4,7 +4,7 @@
 #include "io/Bitstream.h"
 #include "atrac/AtracConstants.h"
 #include "atrac/AtracRender.h"
-#include "audio/QMF.h"
+#include "dsp/QMF.h"
 #include "util/Logging.h"
 #include "util/MathUtil.h"
 #include "util/CommandLineOptionsParser.h"

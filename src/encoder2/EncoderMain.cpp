@@ -6,8 +6,8 @@
 #include "io/AudioSource.h" // for PcmStereoAudioDataReader
 #include "util/Logging.h"
 #include "util/Stopwatch.h"
-#include "audio/QMF.h"
-#include "audio/DCT.h"
+#include "dsp/QMF.h"
+#include "dsp/DCT.h"
 
 #include "atrac/AtracFrame.h"
 #include "atrac/AtracRender.h"

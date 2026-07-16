@@ -1,6 +1,6 @@
 #include "TestRunner.h"
 #include "util/ArrayUtil.h"
-#include "audio/QMF.h"
+#include "dsp/QMF.h"
 #include "atrac/AtracConstants.h"
 #include "TestData.h"
 #include <cmath>

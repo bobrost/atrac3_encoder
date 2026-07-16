@@ -21,9 +21,6 @@ namespace EncodingAlgorithms {
   // Calculate the maximum absolute value for a range of values
   float getAbsMax(const float* values, int startOffset, int numValues);
 
-  // Calculate the root mean squared (like rMSE relative to 0) for a range of values
-  float getRootMeanSquared(const float* values, int startOffset, int numValues);
-
   // Select the lowest scale factor index that will fully encompass the given maximum absolute value
   int selectScaleFactorIndex(const Atrac3::Atrac3Constants& constants, float maxAbsValue);
 

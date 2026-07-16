@@ -1,7 +1,7 @@
 #pragma once
 
 #include "AtracFrame.h"
-#include "audio/QMF.h"
+#include "dsp/QMF.h"
 
 namespace Atrac3Render {
 

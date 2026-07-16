@@ -1,6 +1,6 @@
 #include "TestRunner.h"
 #include "util/ArrayUtil.h"
-#include "audio/DCT.h"
+#include "dsp/DCT.h"
 #include <cmath>
 
 namespace {

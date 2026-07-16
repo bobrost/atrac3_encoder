@@ -27,19 +27,6 @@ namespace EncodingAlgorithms {
     return result;
   }
 
-  float getRootMeanSquared(const float* values, int startOffset, int numValues) {
-    if (numValues <= 0) {
-      return 0.0f;
-    }
-    float sum = 0.0f;
-    float oneOverN = 1.0f / static_cast<float>(numValues);
-    for (int i=0; i<numValues; ++i) {
-      float v = values[startOffset+i];
-      sum += (v*v*oneOverN);
-    }
-    return std::sqrtf(sum);
-  }
-
   int selectScaleFactorIndex(const Atrac3::Atrac3Constants& constants, float maxAbsValue) {
     // Find the first scale factor that is greater than or equal to the given maxAbsValue
     // Note: We could do a direct logarithmic calculation, since the scale factors are an exponential table
