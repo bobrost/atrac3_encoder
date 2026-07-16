@@ -22,6 +22,13 @@ struct WavFileInfo {
   std::vector<uint8_t> extraData;
 };
 
+struct WavFilePcmData {
+  WavFileInfo info;
+  std::vector<std::vector<float>> channels;
+};
+
+bool readWavFile(const std::string& filename, WavFilePcmData& wavFile);
+
 bool readWavFile(const std::string& filename, WavFileInfo& resultInfo, std::vector<uint8_t>& resultAudioData);
 
 bool isCdQualityWavFile(const WavFileInfo& wavInfo);

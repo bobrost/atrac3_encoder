@@ -14,4 +14,4 @@ To build, simply run `make`, and this will generate three binaries:
 Running `encoder` will display the help options.
 
 This has been built and run on MacOS with `clang++`, but no other compilers or systems so far.
-It uses C++11 for very wide compatibility.
+It uses C++17 for very wide compatibility.

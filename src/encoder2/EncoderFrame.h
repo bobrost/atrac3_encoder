@@ -1,6 +1,7 @@
 #pragma once
 
 #include <vector>
+#include <array>
 #include "../atrac/AtracConstants.h"
 #include "../io/Bitstream.h"
 

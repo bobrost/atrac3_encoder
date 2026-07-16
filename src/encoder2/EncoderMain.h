@@ -10,6 +10,7 @@
 #include "util/Stopwatch.h"
 #include "audio/QMF.h"
 #include "audio/DCT.h"
+#include <array>
 
 namespace Encoder2 {
 

@@ -3,6 +3,8 @@
 #include <vector>
 #include <functional>
 #include <stack>
+#include <mutex>
+#include <unordered_map>
 
 
 using FloatArray = std::vector<float>;

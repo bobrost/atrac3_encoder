@@ -24,7 +24,8 @@ define BASE_SRC
 $(wildcard $(SRCDIR)/io/*.cpp) \
 $(wildcard $(SRCDIR)/util/*.cpp) \
 $(wildcard $(SRCDIR)/audio/*.cpp) \
-$(wildcard $(SRCDIR)/atrac/*.cpp)
+$(wildcard $(SRCDIR)/atrac/*.cpp) \
+$(wildcard $(SRCDIR)/evaluation/*.cpp)
 endef
 
 # Target-specific source files

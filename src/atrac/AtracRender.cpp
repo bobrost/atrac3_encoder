@@ -134,7 +134,8 @@ namespace Atrac3Render {
       // Prepare for the next frame's calculation on this subband.
       // The rest of this frame's calculation will use the mix buffer.
       subband.prevWindowed = subband.windowed;
-      subband.prevGainData = curr.gainCompensationBands[bandIndex];
+      subband.prevGainData = (bandIndex < (int)curr.gainCompensationBands.size()) ?
+        curr.gainCompensationBands[bandIndex] : Atrac3Frame::GainDataPointArray();
     }
 
     // Upsample the QMF subbands, first 256 samples of each subband.

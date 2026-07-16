@@ -404,6 +404,37 @@ bool readWavFile(const std::string& filename, WavFileInfo& resultInfo, std::vect
   return true;
 }
 
+bool readWavFile(const std::string& filename, WavFilePcmData& wavFile) {
+  std::vector<uint8_t> rawAudioData;
+  LogInfo(WavFileInternal::kLogCategory, "Reading source WAV file: %s", filename.c_str());
+  if (!readWavFile(filename, wavFile.info, rawAudioData)) {
+    return false;
+  }
+  if (wavFile.info.audioDataFormat != kWavAudioFormatPcmUncompressed ||
+    wavFile.info.bitsPerSample != 16 ) {
+    LogInfo(WavFileInternal::kLogCategory, "WAV file %s is not raw 16-bit PCM", filename.c_str());
+    return false;
+  }
+
+  const size_t numChannels = static_cast<size_t>(wavFile.info.numChannels);
+  const size_t numSamples = rawAudioData.size() / 2 / numChannels;
+  const uint8_t* sourceBytes = rawAudioData.data();
+  const IO::Endian endian = wavFile.info.endian;
+  size_t bytesPerSample = 2 * numChannels;
+
+  wavFile.channels.resize(numChannels);
+  for (size_t ch=0; ch<numChannels; ++ch) {
+    std::vector<float>& samples = wavFile.channels[ch];
+    samples.resize(numSamples);
+    for (size_t i=0; i<numSamples; ++i) {
+      samples[i] = IO::readInt16(endian, sourceBytes, (i * numChannels + ch) * 2);
+    }
+  }
+
+  return true;
+}
+
+
 
 WavWriter::~WavWriter() {
   close();
