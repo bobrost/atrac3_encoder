@@ -43,8 +43,12 @@ TEST_SRC = $(SRCDIR)/main_test.cpp $(BASE_SRC) $(wildcard $(SRCDIR)/tests/*.cpp)
 TEST_OBJ = $(TEST_SRC:$(SRCDIR)/%.cpp=$(OBJDIR)/%.o)
 TEST_TARGET = test
 
+COMPARE_SRC = $(SRCDIR)/main_compare.cpp $(BASE_SRC)
+COMPARE_OBJ = $(COMPARE_SRC:$(SRCDIR)/%.cpp=$(OBJDIR)/%.o)
+COMPARE_TARGET = compare
+
 # Default target
-all: $(TEST_TARGET) $(DECODER_TARGET) $(ENCODER_TARGET)
+all: $(TEST_TARGET) $(DECODER_TARGET) $(ENCODER_TARGET) $(COMPARE_TARGET)
 
 # Build rules
 decoder: $(DECODER_OBJ)
@@ -59,6 +63,10 @@ test: $(TEST_OBJ)
 	@echo "Linking $(TEST_TARGET) ..."
 	$(CC) $(CFLAGS) -o $@ $^
 
+compare: $(COMPARE_OBJ)
+	@echo "Linking $(COMPARE_TARGET) ..."
+	$(CC) $(CFLAGS) -o $@ $^
+
 # Rule to compile source files into object files
 $(OBJDIR)/%.o: $(SRCDIR)/%.cpp
 	@mkdir -p $(dir $@)
@@ -66,7 +74,7 @@ $(OBJDIR)/%.o: $(SRCDIR)/%.cpp
 
 # Clean up build files
 clean:
-	rm -rf $(OBJDIR) $(TEST_TARGET) $(DECODER_TARGET) $(ENCODER_TARGET) 
+	rm -rf $(OBJDIR) $(TEST_TARGET) $(DECODER_TARGET) $(ENCODER_TARGET) $(COMPARE_TARGET)
 
 # Phony targets
 .PHONY: all clean test

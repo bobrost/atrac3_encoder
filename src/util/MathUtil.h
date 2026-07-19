@@ -25,3 +25,11 @@ template <class T>
 constexpr const T& clamp(const T& v, const T& lo, const T& hi) {
   return (v < lo) ? lo : (hi < v) ? hi : v;
 }
+
+inline float calculateMagnitude(float x, float y) {
+  return std::sqrtf(x*x + y*y);
+}
+
+inline float gainToDecibels(float voltageGain) {
+  return 20.0f * std::log10(voltageGain);
+}
