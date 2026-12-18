@@ -78,6 +78,18 @@ namespace Evaluation {
     std::vector<FramePerceptualError> frames;
     // rMSE, in decibels, of every frame's rmseDb across the whole comparison
     float overallRmseDb = 0.0f;
+
+    // Flutter: how much the encoded audio's level, relative to the source's, jumps between
+    // successive 11.6 ms moments, in dB, averaged over audible 172 Hz bands (see measureFlutter).
+    // The per-frame error can't see this, but level that wobbles from moment to moment is heard
+    // as flutter even when each moment's error is masked. 0 means the level tracks the source
+    struct FlutterRegion {
+      float lowHz = 0.0f;
+      float highHz = 0.0f;
+      float flutterDb = 0.0f;
+    };
+    float flutterDb = 0.0f;
+    std::vector<FlutterRegion> flutterRegions;
   };
 
   // The frequency grid a comparison's psychoacoustic model must report thresholds on: the bins
@@ -89,11 +101,13 @@ namespace Evaluation {
   // @param calibration Converts the audio's sample values to physical loudness
   // @param sampleRate Sample rate of the audio to compare
   // @param options The comparison's options
+  // @param maskingOptions Settings for the dynamic masking model (null for the defaults)
   std::unique_ptr<Psychoacoustics::IPsychoacousticModel> createComparisonModel(
     Psychoacoustics::PsychoacousticModelType type,
     const Psychoacoustics::LoudnessCalibration& calibration,
     uint32_t sampleRate,
-    const PerceptualComparisonOptions& options);
+    const PerceptualComparisonOptions& options,
+    const Psychoacoustics::DynamicMaskingModelOptions* maskingOptions = nullptr);
 
   // Compare a lossless target WAV file against a lossy encoded WAV file, computing the
   // FFT-based perceptual error (in decibels, above the model's perceptual thresholds) for
@@ -150,6 +164,21 @@ namespace Evaluation {
     int maxDelaySamples,
     int& outDelaySamples,
     bool& outIsInverted);
+
+  // Measure flutter (see PerceptualComparisonResult::flutterDb): with 2048-sample Hann windows
+  // every 512 samples, find each 172 Hz band's encoded level minus source level in dB, and average
+  // how much that changes between successive windows. Only bands within 45 dB of the window's
+  // loudest band and above 20 dB SPL count, so inaudible bands don't add noise to the measure.
+  // @param sourceStart, encodedStart Sample offsets that line the two signals up
+  // @param numSamples Number of aligned samples to measure
+  // @param calibration Converts amplitudes to dB SPL
+  // @param result Its flutterDb and flutterRegions are set
+  void measureFlutter(
+    const std::vector<FloatArray>& sourceChannels, size_t sourceStart,
+    const std::vector<FloatArray>& encodedChannels, size_t encodedStart,
+    size_t numSamples, uint32_t sampleRate,
+    const Psychoacoustics::LoudnessCalibration& calibration,
+    PerceptualComparisonResult& result);
 
   // Summary statistics of a comparison's per-frame errors
   struct ComparisonSummary {

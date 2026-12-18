@@ -168,7 +168,7 @@ function summarize(summary, clips) {
   const { frameRmseDb: frames, sampleRate, hopSize, firstFrameStartSample } = summary;
   const result = {};
   for (const key of ["overallRmseDb", "medianDb", "percentile95Db", "worstDb", "worstFrameSeconds",
-    "encodedDelaySamples", "isEncodedInverted"]) {
+    "encodedDelaySamples", "isEncodedInverted", "flutterDb", "flutterRegions"]) {
     result[key] = summary[key];
   }
   const clipDb = {};
@@ -308,16 +308,19 @@ async function main() {
   lines.push(`Source: \`${args.source}\`. Scores are perceptual error in dB above the threshold (lower is better). ` +
     "**Overall** is the RMS of every 512-sample frame's error, which weights bad frames more than a plain average. " +
     "**Worst clip** is the worst 15-second clip of the mix by the same measure. " +
+    "**Flutter** is how much the encoded level, relative to the source, jumps between successive 11.6 ms moments " +
+    "(averaged over audible 172 Hz bands; **bass** is below 500 Hz), which the per-frame error can't see. " +
     `Ranked by the \`${PRIMARY_METRIC}\` metric.`, "");
-  lines.push(`| Rank | Encoder | Overall | 95th pct | Worst clip | Worst frame | Overall (\`${METRICS[1]}\`) | Change | Encode time |`);
-  lines.push("|---|---|---|---|---|---|---|---|---|");
+  lines.push(`| Rank | Encoder | Overall | 95th pct | Worst clip | Worst frame | Flutter | Bass flutter | Overall (\`${METRICS[1]}\`) | Change | Encode time |`);
+  lines.push("|---|---|---|---|---|---|---|---|---|---|---|");
   ranked.forEach((id, i) => {
     const r = results[id][PRIMARY_METRIC];
     const worstClip = r.worstClip ? `${r.worstClipDb.toFixed(2)} (${r.worstClip})` : "";
     const name = id.startsWith("ours_") ? `**${names[id]}**` : names[id];
     const seconds = results[id].encodeSeconds;
     lines.push(`| ${i + 1} | ${name} | ${r.overallRmseDb.toFixed(2)} | ${r.percentile95Db.toFixed(2)} | ${worstClip} | ` +
-      `${r.worstDb.toFixed(1)} at ${formatTime(r.worstFrameSeconds)} | ${score(id, METRICS[1]).toFixed(2)} | ` +
+      `${r.worstDb.toFixed(1)} at ${formatTime(r.worstFrameSeconds)} | ${r.flutterDb.toFixed(2)} | ` +
+      `${r.flutterRegions[0].flutterDb.toFixed(2)} | ${score(id, METRICS[1]).toFixed(2)} | ` +
       `${change(id, PRIMARY_METRIC)} | ${seconds ? seconds.toFixed(1) + " s" : ""} |`);
   });
   lines.push("");

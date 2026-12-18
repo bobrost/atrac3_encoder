@@ -105,16 +105,20 @@ namespace Psychoacoustics {
     FloatArray _absoluteThresholdsDbSpl;
   };
 
+  struct DynamicMaskingModelOptions;
+
   // Create a model of the given type
   // @param arrayPool Pool for threshold buffers (the shared default pool if null)
   // @param calibration Converts the input amplitudes to physical loudness
   // @param sampleRate Input sample rate, in Hz
   // @param frequencyGrid Frequencies at which to report thresholds
+  // @param maskingOptions Settings for the dynamic masking model (null for the defaults)
   std::unique_ptr<IPsychoacousticModel> createPsychoacousticModel(
     PsychoacousticModelType type,
     std::shared_ptr<ArrayPool> arrayPool,
     const LoudnessCalibration& calibration,
     int sampleRate,
-    const FrequencyGrid& frequencyGrid);
+    const FrequencyGrid& frequencyGrid,
+    const DynamicMaskingModelOptions* maskingOptions = nullptr);
 
 } // namespace

@@ -40,6 +40,9 @@ namespace Psychoacoustics {
     const float rate = static_cast<float>(sampleRate);
     const float nyquistHz = rate * 0.5f;
     _hopSize = std::max(1, static_cast<int>(std::lround(_options.hopSeconds * rate)));
+    const float hopMs = 1000.0f * static_cast<float>(_hopSize) / rate;
+    _postMaskingDecayPerHop = (_options.postMaskingDecayDbPerMs > 0.0f) ?
+      decibelsToPowerRatio(-_options.postMaskingDecayDbPerMs * hopMs) : 0.0f;
 
     // Periodic Hann window, with its coherent gain (sum / 2) so a sine of amplitude A peaks at A
     _window.resize(fftSize);
@@ -56,83 +59,118 @@ namespace Psychoacoustics {
     // calibrated level) wherever it falls, and white noise sums to twice its variance per bandwidth
     _equivalentNoiseBandwidthBins = static_cast<float>(fftSize) * windowSumSquares / (windowSum * windowSum);
 
-    // Analysis bands, evenly spaced in Bark up to Nyquist
-    const float bandWidth = _options.bandWidthBark;
-    _numBands = std::max(1, static_cast<int>(std::ceil(hzToBark(nyquistHz) / bandWidth)));
-    _bandCenterBark.resize(_numBands);
-    for (int b = 0; b < _numBands; ++b) {
-      _bandCenterBark[b] = (static_cast<float>(b) + 0.5f) * bandWidth;
-    }
-
-    // FFT bins (0 Hz to Nyquist inclusive) to bands. Bins increase in frequency, so each band's
-    // bins are contiguous
+    buildBands();
     _numFftBins = fftSize / 2 + 1;
-    _fftBinBand.resize(_numFftBins);
-    _bandFirstFftBin.assign(_numBands, _numFftBins);
-    _bandEndFftBin.assign(_numBands, 0);
-    const float fftBinHz = rate / static_cast<float>(fftSize);
-    for (int k = 0; k < _numFftBins; ++k) {
-      int b = static_cast<int>(hzToBark(static_cast<float>(k) * fftBinHz) / bandWidth);
-      b = clamp(b, 0, _numBands - 1);
-      _fftBinBand[k] = b;
-      _bandFirstFftBin[b] = std::min(_bandFirstFftBin[b], k);
-      _bandEndFftBin[b] = std::max(_bandEndFftBin[b], k + 1);
-    }
-
-    // Each output frequency covers [hz - spacing/2, hz + spacing/2] (within 0 Hz to Nyquist), and
-    // gets the fraction of each band's threshold that its range overlaps
-    FloatArray bandEdgeHz(_numBands + 1);
-    for (int b = 0; b <= _numBands; ++b) {
-      bandEdgeHz[b] = std::min(barkToHz(static_cast<float>(b) * bandWidth), nyquistHz);
-    }
-    bandEdgeHz[0] = 0.0f;
-    bandEdgeHz[_numBands] = nyquistHz;
-    const int numOutputs = _frequencyGrid.count;
-    _outputShareStart.assign(numOutputs + 1, 0);
-    for (int k = 0; k < numOutputs; ++k) {
-      _outputShareStart[k] = static_cast<int>(_outputShares.size());
-      const float centerHz = _frequencyGrid.getHz(k);
-      const float lowHz = std::max(0.0f, centerHz - 0.5f * _frequencyGrid.spacingHz);
-      const float highHz = std::min(nyquistHz, centerHz + 0.5f * _frequencyGrid.spacingHz);
-      for (int b = 0; b < _numBands; ++b) {
-        const float overlapHz = std::min(highHz, bandEdgeHz[b + 1]) - std::max(lowHz, bandEdgeHz[b]);
-        const float bandHz = bandEdgeHz[b + 1] - bandEdgeHz[b];
-        if (overlapHz > 0.0f && bandHz > 0.0f) {
-          _outputShares.push_back({b, overlapHz / bandHz});
-        }
-      }
-    }
-    _outputShareStart[numOutputs] = static_cast<int>(_outputShares.size());
-
-    // Spreading gains between every pair of bands. Each maskee row is normalized to sum to 1, so
-    // a flat spectrum spreads to itself unchanged (as in Johnston's model): the threshold then
-    // sits exactly the masking offset below a steady noise, regardless of the band width
-    _spreading.resize(_numBands * _numBands);
-    for (int i = 0; i < _numBands; ++i) {
-      float rowSum = 0.0f;
-      for (int j = 0; j < _numBands; ++j) {
-        float dz = _bandCenterBark[i] - _bandCenterBark[j];
-        float gain = decibelsToPowerRatio(schroederSpreadingDb(dz));
-        _spreading[i * _numBands + j] = gain;
-        rowSum += gain;
-      }
-      for (int j = 0; j < _numBands; ++j) {
-        _spreading[i * _numBands + j] /= rowSum;
-      }
-    }
-
     _fftReal.resize(fftSize);
     _fftImag.resize(fftSize);
     _binIntensity.resize(_numFftBins);
-    _bandEnergy.resize(_numBands);
-    _bandTonality.resize(_numBands);
-    _bandThreshold.resize(_numBands);
+    _outputIntensity.resize(_frequencyGrid.count);
+    _analysis.resize(_bands.size());
 
     // Start each channel with half a window of silence, so the first hop is centered on sample 0
     const int halfWindow = fftSize / 2;
     for (ChannelState& channel : _channels) {
       channel.input.assign(halfWindow, 0.0f);
       channel.inputStartSample = -halfWindow;
+      channel.previousBandThreshold.assign(_bands.size(), 0.0f);
+    }
+  }
+
+  void DynamicMaskingModel::buildBands() {
+    const float rate = static_cast<float>(_sampleRate);
+    const float nyquistHz = rate * 0.5f;
+    const float bandWidthBark = _options.bandWidthBark;
+
+    // Bands evenly spaced in Bark from 0 Hz up to Nyquist (the last one cut short at Nyquist)
+    const int numBands = std::max(1, static_cast<int>(std::ceil(hzToBark(nyquistHz) / bandWidthBark)));
+    _bands.assign(numBands, MaskingBand());
+    for (int b = 0; b < numBands; ++b) {
+      MaskingBand& band = _bands[b];
+      band.lowHz = (b == 0) ? 0.0f : std::min(barkToHz(static_cast<float>(b) * bandWidthBark), nyquistHz);
+      band.highHz = (b == numBands - 1) ? nyquistHz :
+        std::min(barkToHz(static_cast<float>(b + 1) * bandWidthBark), nyquistHz);
+      band.centerBark = (static_cast<float>(b) + 0.5f) * bandWidthBark;
+      band.centerHz = barkToHz(band.centerBark);
+    }
+
+    // Which FFT bins feed each band. Goal: each band's energy should be the signal power within
+    // its frequency range. At low frequencies a half-Bark band (about 50 Hz) is barely wider than
+    // an FFT bin (43 Hz at 44.1 kHz with a 1024 FFT), so giving each bin wholly to one band would
+    // make a band's energy jump between one bin's worth and two as the bins and band edges line
+    // up, and a sound just across a band edge would land entirely in the wrong band.
+    // How: treat each bin's power as spread evenly over the frequency range it represents, from
+    // half a bin below its center frequency to half a bin above (clipped to 0 Hz and Nyquist).
+    // A band takes the fraction of that range that falls inside it. Every bin's fractions across
+    // all bands add up to 1, so no power is lost or counted twice.
+    const int fftSize = _options.fftSize;
+    const int numFftBins = fftSize / 2 + 1;
+    const float fftBinHz = rate / static_cast<float>(fftSize);
+    for (MaskingBand& band : _bands) {
+      band.firstFftBin = -1;
+      for (int k = 0; k < numFftBins; ++k) {
+        const float binLowHz = std::max(0.0f, (static_cast<float>(k) - 0.5f) * fftBinHz);
+        const float binHighHz = std::min(nyquistHz, (static_cast<float>(k) + 0.5f) * fftBinHz);
+        const float overlapHz = std::min(binHighHz, band.highHz) - std::max(binLowHz, band.lowHz);
+        if (overlapHz <= 0.0f) {
+          continue;
+        }
+        if (band.firstFftBin < 0) {
+          band.firstFftBin = k;
+        }
+        // Bins overlapping a band are contiguous, so this fills the band's range in order
+        band.fftBinFractions.resize(k - band.firstFftBin + 1, 0.0f);
+        band.fftBinFractions[k - band.firstFftBin] = overlapHz / (binHighHz - binLowHz);
+      }
+      band.firstFftBin = std::max(band.firstFftBin, 0);
+    }
+
+    // Spreading gains from every masker band into each band. Each band's gains are normalized to
+    // sum to 1, so a flat spectrum spreads to itself unchanged (as in Johnston's model): the
+    // threshold then sits exactly the masking offset below a steady noise, whatever the band width
+    for (MaskingBand& maskee : _bands) {
+      maskee.spreadingFrom.resize(numBands);
+      float sum = 0.0f;
+      for (int j = 0; j < numBands; ++j) {
+        const float dz = maskee.centerBark - _bands[j].centerBark;
+        maskee.spreadingFrom[j] = decibelsToPowerRatio(schroederSpreadingDb(dz));
+        sum += maskee.spreadingFrom[j];
+      }
+      for (float& gain : maskee.spreadingFrom) {
+        gain /= sum;
+      }
+    }
+
+    // Low-frequency minimum signal-to-mask ratio: full strength up to minSignalToMaskFullBark,
+    // tapering linearly to nothing at minSignalToMaskEndBark
+    const float fullBark = _options.minSignalToMaskFullBark;
+    const float endBark = std::max(_options.minSignalToMaskEndBark, fullBark + 1e-3f);
+    for (MaskingBand& band : _bands) {
+      const float strength = std::clamp((endBark - band.centerBark) / (endBark - fullBark), 0.0f, 1.0f);
+      band.maxThresholdRatio = decibelsToPowerRatio(-_options.minSignalToMaskDb * strength);
+    }
+
+    // Output frequencies each band covers. Output k represents [hz - spacing/2, hz + spacing/2]
+    // (clipped to 0 Hz and Nyquist), and receives the fraction of each band's threshold that its
+    // range overlaps: the band's masked noise is spread evenly across the band
+    const int numOutputs = _frequencyGrid.count;
+    for (MaskingBand& band : _bands) {
+      band.firstOutput = -1;
+      const float bandHz = band.highHz - band.lowHz;
+      for (int k = 0; k < numOutputs && bandHz > 0.0f; ++k) {
+        const float centerHz = _frequencyGrid.getHz(k);
+        const float lowHz = std::max(0.0f, centerHz - 0.5f * _frequencyGrid.spacingHz);
+        const float highHz = std::min(nyquistHz, centerHz + 0.5f * _frequencyGrid.spacingHz);
+        const float overlapHz = std::min(highHz, band.highHz) - std::max(lowHz, band.lowHz);
+        if (overlapHz <= 0.0f) {
+          continue;
+        }
+        if (band.firstOutput < 0) {
+          band.firstOutput = k;
+        }
+        band.outputFractions.resize(k - band.firstOutput + 1, 0.0f);
+        band.outputFractions[k - band.firstOutput] = overlapHz / bandHz;
+      }
+      band.firstOutput = std::max(band.firstOutput, 0);
     }
   }
 
@@ -220,7 +258,7 @@ namespace Psychoacoustics {
       Hop hop;
       hop.centerSample = center;
       hop.thresholdsDbSpl = _arrayPool->acquireFloats(_frequencyGrid.count);
-      computeHopThresholds(&channel.input[windowStart - channel.inputStartSample], *hop.thresholdsDbSpl);
+      computeHopThresholds(channel, &channel.input[windowStart - channel.inputStartSample], *hop.thresholdsDbSpl);
       channel.hops.push_back(std::move(hop));
       channel.nextHopIndex++;
 
@@ -235,9 +273,23 @@ namespace Psychoacoustics {
     }
   }
 
-  void DynamicMaskingModel::computeHopThresholds(const float* windowSamples, FloatArray& outThresholdsDbSpl) {
-    // Physical power per FFT bin, in squared amplitude units (calibrated so a sine of amplitude A
-    // sums to A^2 across its bins)
+  void DynamicMaskingModel::computeHopThresholds(
+      ChannelState& channel, const float* windowSamples, FloatArray& outThresholdsDbSpl) {
+    measureBinIntensities(windowSamples);
+    measureBandEnergies();
+    measureBandTonality();
+    if (_options.useLevelDependentSpreading) {
+      computeLevelDependentSpreading();
+    }
+    spreadAndOffsetThresholds();
+    applyMinimumSignalToMask();
+    applyPostMasking(channel);
+    writeOutputThresholds(outThresholdsDbSpl);
+  }
+
+  void DynamicMaskingModel::measureBinIntensities(const float* windowSamples) {
+    // Physical power per FFT bin, in squared amplitude units, calibrated so that a sine of
+    // amplitude A sums to A^2 across its bins
     const int fftSize = _options.fftSize;
     copyWindowedArrayValues(windowSamples, _window.data(), _fftReal.data(), fftSize);
     std::fill(_fftImag.begin(), _fftImag.end(), 0.0f);
@@ -246,65 +298,121 @@ namespace Psychoacoustics {
     for (int k = 0; k < _numFftBins; ++k) {
       _binIntensity[k] = (_fftReal[k] * _fftReal[k] + _fftImag[k] * _fftImag[k]) * intensityScale;
     }
+  }
 
-    // Energy per band
-    std::fill(_bandEnergy.begin(), _bandEnergy.end(), 0.0f);
-    for (int k = 0; k < _numFftBins; ++k) {
-      _bandEnergy[_fftBinBand[k]] += _binIntensity[k];
+  void DynamicMaskingModel::measureBandEnergies() {
+    // Each band collects its share of every bin that overlaps it (see buildBands)
+    for (size_t b = 0; b < _bands.size(); ++b) {
+      const MaskingBand& band = _bands[b];
+      float energy = 0.0f;
+      for (size_t i = 0; i < band.fftBinFractions.size(); ++i) {
+        energy += _binIntensity[band.firstFftBin + i] * band.fftBinFractions[i];
+      }
+      _analysis[b].energy = energy;
     }
+  }
 
-    // Tonality per band (0 = noise-like, 1 = tonal) from the spectral flatness (geometric mean
-    // over arithmetic mean) of the band and its neighbors, since a narrow band holds too few
-    // bins to judge alone. Too few bins to judge counts as tonal, the more cautious choice
+  void DynamicMaskingModel::measureBandTonality() {
+    // Tonality from spectral flatness: the geometric mean of the bin powers over their arithmetic
+    // mean. A tone concentrates its power in a few bins (low flatness); noise spreads it evenly
+    // (flatness near 1, 0 dB). A narrow band holds too few bins to judge alone, so each band is
+    // judged over the bins of itself and its two neighbors. Fewer than 3 bins counts as tonal,
+    // the more cautious choice, since tones mask less than noise
     const float minAmplitude = _calibration.fullScaleAmplitude * LoudnessCalibration::kMinFullScaleFraction;
     const float minIntensity = minAmplitude * minAmplitude;
-    for (int b = 0; b < _numBands; ++b) {
-      int first = _numFftBins, end = 0;
-      for (int n = std::max(0, b - 1); n <= std::min(_numBands - 1, b + 1); ++n) {
-        if (_bandFirstFftBin[n] < _bandEndFftBin[n]) {
-          first = std::min(first, _bandFirstFftBin[n]);
-          end = std::max(end, _bandEndFftBin[n]);
-        }
-      }
+    const int numBands = static_cast<int>(_bands.size());
+    for (int b = 0; b < numBands; ++b) {
+      const MaskingBand& below = _bands[std::max(0, b - 1)];
+      const MaskingBand& above = _bands[std::min(numBands - 1, b + 1)];
+      const int first = below.firstFftBin;
+      const int end = above.firstFftBin + static_cast<int>(above.fftBinFractions.size());
       const int count = end - first;
       if (count < 3) {
-        _bandTonality[b] = 1.0f;
+        _analysis[b].tonality = 1.0f;
         continue;
       }
       double sum = 0.0, logSum = 0.0;
       for (int k = first; k < end; ++k) {
-        double v = static_cast<double>(_binIntensity[k]) + minIntensity;
-        sum += v;
-        logSum += std::log(v);
+        const double power = static_cast<double>(_binIntensity[k]) + minIntensity;
+        sum += power;
+        logSum += std::log(power);
       }
       const double arithmeticMean = sum / count;
       const double geometricMean = std::exp(logSum / count);
       const float flatnessDb = powerRatioToDecibels(static_cast<float>(geometricMean / arithmeticMean));
-      _bandTonality[b] = clamp(flatnessDb / kFullyTonalFlatnessDb, 0.0f, 1.0f);
+      _analysis[b].tonality = clamp(flatnessDb / kFullyTonalFlatnessDb, 0.0f, 1.0f);
     }
+  }
 
-    // Spread each band's energy to its neighbors, then lower it by the masking offset
-    for (int i = 0; i < _numBands; ++i) {
-      const float* spreadRow = &_spreading[i * _numBands];
+  void DynamicMaskingModel::computeLevelDependentSpreading() {
+    // Terhardt's slope above a masker, -24 - 230/f + 0.2 L dB/Bark, compared to the fixed
+    // spreading function's asymptotic -10 dB/Bark, as an intensity factor per band of distance
+    constexpr float kFixedUpperSlopeDbPerBark = -10.0f;
+    for (size_t j = 0; j < _bands.size(); ++j) {
+      const float levelDbSpl = _calibration.intensityToDbSpl(_analysis[j].energy);
+      const float slopeDbPerBark = std::min(0.0f,
+        -24.0f - 230.0f / std::max(_bands[j].centerHz, 20.0f) + 0.2f * levelDbSpl);
+      _analysis[j].upwardSpreadingStep = decibelsToPowerRatio(
+        (slopeDbPerBark - kFixedUpperSlopeDbPerBark) * _options.bandWidthBark);
+    }
+  }
+
+  void DynamicMaskingModel::spreadAndOffsetThresholds() {
+    // Each band's masking comes from the energy of every band spread into it, lowered by an
+    // offset that depends on how tonal the band is: noise masks more than a tone does
+    const bool isLevelDependent = _options.useLevelDependentSpreading;
+    for (size_t i = 0; i < _bands.size(); ++i) {
+      const MaskingBand& maskee = _bands[i];
       float spreadEnergy = 0.0f;
-      for (int j = 0; j < _numBands; ++j) {
-        spreadEnergy += _bandEnergy[j] * spreadRow[j];
+      for (size_t j = 0; j < _bands.size(); ++j) {
+        float gain = maskee.spreadingFrom[j];
+        if (isLevelDependent && i > j) {
+          gain *= std::pow(_analysis[j].upwardSpreadingStep, static_cast<float>(i - j));
+        }
+        spreadEnergy += _analysis[j].energy * gain;
       }
-      const float tonality = _bandTonality[i];
-      const float offsetDb = tonality * (kTonalMaskerOffsetBaseDb + _bandCenterBark[i])
+      const float tonality = _analysis[i].tonality;
+      const float offsetDb = tonality * (kTonalMaskerOffsetBaseDb + maskee.centerBark)
         + (1.0f - tonality) * kNoiseMaskerOffsetDb;
-      _bandThreshold[i] = spreadEnergy * decibelsToPowerRatio(-offsetDb);
+      _analysis[i].threshold = spreadEnergy * decibelsToPowerRatio(-offsetDb);
     }
+  }
 
-    // Each output frequency gets its share of the band thresholds, in dB SPL, floored at the
-    // absolute threshold of hearing
+  void DynamicMaskingModel::applyMinimumSignalToMask() {
+    // A low band's threshold stays at least minSignalToMaskDb below its own energy, so loud bass
+    // nearby can't mask it completely. Bands above the low-frequency range are left alone: there,
+    // masking spread in from neighbors may rightly exceed a band's own (perhaps zero) energy
+    for (size_t b = 0; b < _bands.size(); ++b) {
+      const float maxRatio = _bands[b].maxThresholdRatio;
+      if (maxRatio < 1.0f) {
+        BandAnalysis& analysis = _analysis[b];
+        analysis.threshold = std::min(analysis.threshold, analysis.energy * maxRatio);
+      }
+    }
+  }
+
+  void DynamicMaskingModel::applyPostMasking(ChannelState& channel) {
+    // A band's threshold rises at once with new energy, but falls no faster than the decay rate
+    for (size_t b = 0; b < _bands.size(); ++b) {
+      float& threshold = _analysis[b].threshold;
+      threshold = std::max(threshold, channel.previousBandThreshold[b] * _postMaskingDecayPerHop);
+      channel.previousBandThreshold[b] = threshold;
+    }
+  }
+
+  void DynamicMaskingModel::writeOutputThresholds(FloatArray& outThresholdsDbSpl) {
+    // Each output frequency gets its share of the band thresholds it overlaps, in dB SPL,
+    // floored at the absolute threshold of hearing
+    std::fill(_outputIntensity.begin(), _outputIntensity.end(), 0.0f);
+    for (size_t b = 0; b < _bands.size(); ++b) {
+      const MaskingBand& band = _bands[b];
+      for (size_t i = 0; i < band.outputFractions.size(); ++i) {
+        _outputIntensity[band.firstOutput + i] += _analysis[b].threshold * band.outputFractions[i];
+      }
+    }
     float* out = outThresholdsDbSpl.data();
     for (int k = 0; k < _frequencyGrid.count; ++k) {
-      float intensity = 0.0f;
-      for (int s = _outputShareStart[k]; s < _outputShareStart[k + 1]; ++s) {
-        intensity += _bandThreshold[_outputShares[s].band] * _outputShares[s].fraction;
-      }
-      out[k] = std::max(_calibration.intensityToDbSpl(intensity), _absoluteThresholdsDbSpl[k]);
+      out[k] = std::max(_calibration.intensityToDbSpl(_outputIntensity[k]), _absoluteThresholdsDbSpl[k]);
     }
   }
 

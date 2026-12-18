@@ -153,6 +153,30 @@ namespace EncodingAlgorithms {
     return cost;
   }
 
+  float calculateLevelErrorDb(
+      const float* spectrum, int startOffset, int numValues,
+      const std::vector<Mantissa>& mantissas,
+      const FloatArray& thresholds) {
+    const bool isEncoded = !mantissas.empty();
+    double sourceEnergy = 0.0, decodedEnergy = 0.0, thresholdEnergy = 0.0;
+    for (int i = 0; i < numValues; ++i) {
+      const int k = startOffset + i;
+      const double decoded = isEncoded ? mantissas[i].scaledValue : 0.0;
+      sourceEnergy += static_cast<double>(spectrum[k]) * spectrum[k];
+      decodedEnergy += decoded * decoded;
+      thresholdEnergy += static_cast<double>(thresholds[k]) * thresholds[k];
+    }
+    if (sourceEnergy <= thresholdEnergy) {
+      return 0.0f; // The whole block is inaudible
+    }
+    const float audibleDb = powerRatioToDecibels(static_cast<float>(sourceEnergy / thresholdEnergy));
+    if (decodedEnergy <= 0.0) {
+      return audibleDb;
+    }
+    const float levelDb = std::fabs(powerRatioToDecibels(static_cast<float>(decodedEnergy / sourceEnergy)));
+    return std::min(levelDb, audibleDb);
+  }
+
   namespace {
     constexpr int kNumTables = 8;
     constexpr int kNumBlocks = 32;
@@ -271,6 +295,8 @@ namespace EncodingAlgorithms {
       const float* spectrum,
       const FloatArray& thresholds,
       int availableBits,
+      const BitAllocationOptions& allocationOptions,
+      const int* previousTables,
       EncoderFrame::SpectralBlocksArray& result) {
     // Every block's table selector is always written, so reserve those bits up front
     const int budgetBits = availableBits - kSpectralHeaderBits - kNumBlocks * kTableSelectorBits;
@@ -289,9 +315,19 @@ namespace EncodingAlgorithms {
         int start = 0, size = 0;
         atracConstants.getSpectralSubbandOffsets(b, start, size);
         const int scaleFactorIndex = selectScaleFactorIndex(atracConstants, getAbsMax(spectrum, start, size));
+        // Total cost of one option: perceptual error, level error, and any table change
+        auto optionCost = [&](int table, const std::vector<Mantissa>& values) {
+          float cost = calculatePerceptualErrorCost(spectrum, start, size, values, thresholds);
+          const float levelErrorDb = calculateLevelErrorDb(spectrum, start, size, values, thresholds);
+          cost += allocationOptions.levelErrorWeight * static_cast<float>(size) * levelErrorDb * levelErrorDb;
+          if (previousTables && previousTables[b] != table) {
+            cost += allocationOptions.tableChangePenalty * static_cast<float>(size);
+          }
+          return cost;
+        };
         BlockOption& unencoded = options[b][0];
         unencoded.isValid = true;
-        unencoded.cost = calculatePerceptualErrorCost(spectrum, start, size, noMantissas, thresholds);
+        unencoded.cost = optionCost(0, noMantissas);
         for (int t = 1; t < kNumTables; ++t) {
           if (mode == CodingMode::ConstantLength && t == 1) {
             continue; // CLC doesn't use table 1
@@ -307,7 +343,7 @@ namespace EncodingAlgorithms {
           for (const Mantissa& m : mantissas) {
             o.bits += m.numBits;
           }
-          o.cost = calculatePerceptualErrorCost(spectrum, start, size, mantissas, thresholds);
+          o.cost = optionCost(t, mantissas);
         }
       }
       AllocationResult r = allocateForOptions(options, budgetBits);

@@ -4,6 +4,8 @@
 #include "../util/Logging.h"
 #include "../util/CommandLineOptionsParser.h"
 #include "psychoacoustics/PsychoacousticModel.h"
+#include "psychoacoustics/DynamicMaskingModel.h"
+#include "EncodingAlgorithms.h"
 
 namespace Atrac3Encoding {
 
@@ -32,6 +34,10 @@ namespace Atrac3Encoding {
     // Whether to choose each spectral block's quantization table with perceptual bit allocation
     // (true), or use the original constant table for every block, trimming high blocks to fit (false)
     bool useBitAllocation = true;
+    // Cost weights for the perceptual bit allocation
+    EncodingAlgorithms::BitAllocationOptions bitAllocation;
+    // Analysis settings for the dynamic masking model (used for encoding and measuring)
+    Psychoacoustics::DynamicMaskingModelOptions maskingModel;
     // The perceptual thresholds the bit allocation measures error against
     Psychoacoustics::PsychoacousticModelType psychoacousticModel =
       Psychoacoustics::PsychoacousticModelType::DynamicMasking;

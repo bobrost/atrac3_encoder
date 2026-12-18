@@ -27,6 +27,7 @@ namespace Encoder {
 
   bool EncoderMain::parseCommandLineOptions(EncoderOptions& options, int argn, char** argv) {
     std::string fullScaleDbSpl, modelName, measurementModelName;
+    std::string levelErrorWeight, tableChangePenalty, postMaskingDecay;
     CommandLineOptionsParser optionsParser;
     optionsParser.add({"-i","--input"}, options.inputFilename, "Select the input filename (a .wav file in uncompressed PCM format)");
     optionsParser.add({"-o","--output"}, options.outputFilename,
@@ -44,6 +45,15 @@ namespace Encoder {
       "hearing plus masking by the signal) or 'ath' (the absolute threshold of hearing only)");
     optionsParser.add({"--measure-model"}, measurementModelName,
       "Perceptual thresholds for measuring the result: 'masking' (default) or 'ath'");
+    optionsParser.add({"--level-error-weight"}, levelErrorWeight,
+      "Bit allocation weight for keeping each block's decoded level close to the source's (default 1; 0 disables)");
+    optionsParser.add({"--table-change-penalty"}, tableChangePenalty,
+      "Bit allocation cost, per value, for changing a block's table from the previous frame (default 0, off)");
+    optionsParser.add({"--post-masking-decay"}, postMaskingDecay,
+      "How fast the masking threshold falls after a sound, in dB per millisecond (default 0.3; 0 disables post-masking)");
+    optionsParser.add({"--level-dependent-spreading"},
+      [&](){options.maskingModel.useLevelDependentSpreading = true;},
+      "Masking model: louder sounds mask further up in frequency (Terhardt's level-dependent slope)");
     optionsParser.add({"--full-scale-db-spl"}, fullScaleDbSpl,
       "Assumed playback loudness, in dB SPL, of a full-scale sine wave (default 96)");
     optionsParser.add({"-q","--quiet"}, [&](){options.logLevel = LogLevel::None;}, "No logging");
@@ -56,11 +66,22 @@ namespace Encoder {
       optionsParser.printHelp();
       return false;
     }
-    if (!fullScaleDbSpl.empty()) {
+    // Parse each numeric option that was given
+    const std::pair<const char*, std::pair<std::string*, float*>> numericOptions[] = {
+      {"--full-scale-db-spl", {&fullScaleDbSpl, &options.fullScaleDbSpl}},
+      {"--level-error-weight", {&levelErrorWeight, &options.bitAllocation.levelErrorWeight}},
+      {"--table-change-penalty", {&tableChangePenalty, &options.bitAllocation.tableChangePenalty}},
+      {"--post-masking-decay", {&postMaskingDecay, &options.maskingModel.postMaskingDecayDbPerMs}},
+    };
+    for (const auto& numericOption : numericOptions) {
+      const std::string& text = *numericOption.second.first;
+      if (text.empty()) {
+        continue;
+      }
       try {
-        options.fullScaleDbSpl = std::stof(fullScaleDbSpl);
+        *numericOption.second.second = std::stof(text);
       } catch (const std::exception&) {
-        LogError(kLogCategory, "Invalid --full-scale-db-spl value: %s", fullScaleDbSpl.c_str());
+        LogError(kLogCategory, "Invalid %s value: %s", numericOption.first, text.c_str());
         return false;
       }
     }
@@ -109,7 +130,7 @@ namespace Encoder {
     _arrayPool = ArrayPool::create();
     _psychoacousticModel = Psychoacoustics::createPsychoacousticModel(
       _options.psychoacousticModel, _arrayPool, getLoudnessCalibration(), kSampleRate,
-      Psychoacoustics::FrequencyGrid::atrac3Spectrum(kSampleRate));
+      Psychoacoustics::FrequencyGrid::atrac3Spectrum(kSampleRate), &_options.maskingModel);
     _leftChannel.init(&constants, &encodingConstants, &_options, _psychoacousticModel.get(), 0);
     _rightChannel.init(&constants, &encodingConstants, &_options, _psychoacousticModel.get(), 1);
     if (!_options.useBitAllocation) {
@@ -190,7 +211,7 @@ namespace Encoder {
     Evaluation::PerceptualComparisonOptions comparisonOptions;
     comparisonOptions.storePerBinSpectrums = !_options.measureJsonFilename.empty();
     auto model = Evaluation::createComparisonModel(
-      _options.measurementModel, getLoudnessCalibration(), kSampleRate, comparisonOptions);
+      _options.measurementModel, getLoudnessCalibration(), kSampleRate, comparisonOptions, &_options.maskingModel);
     Evaluation::PerceptualComparisonResult result;
     Stopwatch stopwatch;
     if (!Evaluation::perceptuallyCompareAudio(source.samples, decoded, kSampleRate, comparisonOptions, *model, result)) {
@@ -255,6 +276,7 @@ namespace Encoder {
     psychoacousticModel = model;
     channelIndex = index;
     frameIndex = 0;
+    previousTables.fill(0);
     qmf.init(constants->qmfHalfCoefficients, Atrac3::kQmfEncodingScale);
   }
 
@@ -345,7 +367,8 @@ namespace Encoder {
       thresholds->data(), thresholds->data(), static_cast<int>(thresholds->size()));
 
     // Encode the spectrum
-    if (!attempt.encodeSpectrumToFrame(*constants, *encodingConstants, *thresholds, options->useBitAllocation)) {
+    if (!attempt.encodeSpectrumToFrame(*constants, *encodingConstants, *thresholds, *options,
+        frameIndex > 0 ? previousTables.data() : nullptr)) {
       LogError(kLogCategory, "Unable to encode spectrum");
       return false;
     }
@@ -358,6 +381,14 @@ namespace Encoder {
     //if (!verifyValidSoundUnit(attempt.outputBytes)) return false;
     // TODO: calculate the encoding accuracy score
     outputBlocks.push_back(attempt.outputBytes);
+
+    // Remember this frame's tables, so the next frame can keep them where it costs little
+    // (the frame's blocks are always the first N blocks, in order)
+    previousTables.fill(0);
+    const auto& blocks = attempt.frame.spectralBlocks.blocks;
+    for (size_t b = 0; b < blocks.size() && b < previousTables.size(); ++b) {
+      previousTables[b] = blocks[b].tableSelector;
+    }
 
     // The next frame starts one step later, so earlier hops are no longer needed
     frameIndex++;
@@ -491,7 +522,9 @@ namespace Encoder {
       const Atrac3::Atrac3Constants& constants,
       const EncodingAlgorithms::EncodingConstants& ec,
       const FloatArray& thresholds,
-      bool useBitAllocation) {
+      const EncoderOptions& options,
+      const int* previousTables) {
+    const bool useBitAllocation = options.useBitAllocation;
 
     const int frameMaxSizeBits = maxBlockSizeBytes * 8;
     const float* spectrumData = spectrum->data();
@@ -508,7 +541,8 @@ namespace Encoder {
       }
       constexpr int kMinimalSpectralArrayBits = 6 + 3;
       const int availableBits = frameMaxSizeBits - (minimalFrameBits - kMinimalSpectralArrayBits);
-      return EncodingAlgorithms::allocateSpectralBits(constants, ec, spectrumData, thresholds, availableBits, sba);
+      return EncodingAlgorithms::allocateSpectralBits(constants, ec, spectrumData, thresholds, availableBits,
+        options.bitAllocation, previousTables, sba);
     }
 
     // Encode a basic VLC encoding

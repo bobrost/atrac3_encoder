@@ -16,6 +16,10 @@ Encoder options worth knowing (see `./encoder --help`):
 | `--model ath\|masking` | Thresholds for bit allocation: masking by the signal (default), or the absolute threshold of hearing only |
 | `--measure-model ath\|masking` | Thresholds for `--measure` (default `masking`), kept separate so different encodings get scored the same way |
 | `--constant-bits` | Skip bit allocation and use one quantization table for every spectral block |
+| `--post-masking-decay <dB/ms>` | How fast masking falls after a sound ends (default 0.3; 0 turns post-masking off) |
+| `--level-error-weight <w>` | How strongly bit allocation keeps each block's decoded level near the source's, which reduces flutter (default 1; 0 turns it off) |
+| `--table-change-penalty <c>` | Cost of changing a block's quantization table from the previous frame (default 0, off) |
+| `--level-dependent-spreading` | Masking model: louder sounds mask further up in frequency, using Terhardt's level-dependent slope (default off: it didn't improve the benchmark) |
 | `--full-scale-db-spl <dB>` | Assumed playback loudness of a full-scale sine wave (default 96 dB SPL) |
 
 ## Building
@@ -75,6 +79,14 @@ signal to the absolute threshold of hearing, and `ath` uses the absolute thresho
 counts masked error as audible. Choose with `--model` for `compare`, or `--measure-model` for
 `encoder --measure`. Scores from different models aren't comparable.
 
+The masking model works in half-Bark critical bands. Masking spreads between bands; a band's own
+energy caps its threshold at low frequencies, so loud bass can't hide quieter bass; and after a
+sound, its masking falls linearly in dB over time (post-masking).
+
+Both tools also report flutter: how much the decoded level, relative to the source's, jumps
+between successive 11.6 ms moments. The frame-by-frame error can't see this, but a level that
+wobbles from moment to moment is audible even when each moment's error is masked.
+
 `compare` also takes `--auto-align`, which finds and undoes a decoder's delay (for example,
 1093 samples for Sony's LP2 files), and `--summary-json`, which writes the scores in a compact form
 for scripts.
@@ -83,7 +95,7 @@ for scripts.
 
 `tools/benchmark.mjs` encodes the test mix with this encoder's variants, measures them and the
 reference codecs (LAME CBR and VBR, Sony's remote LP2 encoder, and atracdenc) against the lossless
-source, and prints a ranked report with the weighted average and worst cases, including a
+source, and prints a ranked report with the weighted average and worst cases, flutter, and a
 breakdown by clip:
 
 ```

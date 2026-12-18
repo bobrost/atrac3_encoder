@@ -66,12 +66,14 @@ namespace Psychoacoustics {
       std::shared_ptr<ArrayPool> arrayPool,
       const LoudnessCalibration& calibration,
       int sampleRate,
-      const FrequencyGrid& frequencyGrid) {
+      const FrequencyGrid& frequencyGrid,
+      const DynamicMaskingModelOptions* maskingOptions) {
     switch (type) {
       case PsychoacousticModelType::AbsoluteThreshold:
         return std::make_unique<AbsoluteMaskingModel>(arrayPool, calibration, sampleRate, frequencyGrid);
       case PsychoacousticModelType::DynamicMasking:
-        return std::make_unique<DynamicMaskingModel>(arrayPool, calibration, sampleRate, frequencyGrid);
+        return std::make_unique<DynamicMaskingModel>(arrayPool, calibration, sampleRate, frequencyGrid,
+          maskingOptions ? *maskingOptions : DynamicMaskingModelOptions());
     }
     return nullptr;
   }

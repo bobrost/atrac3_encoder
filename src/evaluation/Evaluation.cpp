@@ -170,9 +170,10 @@ namespace Evaluation {
       Psychoacoustics::PsychoacousticModelType type,
       const Psychoacoustics::LoudnessCalibration& calibration,
       uint32_t sampleRate,
-      const PerceptualComparisonOptions& options) {
+      const PerceptualComparisonOptions& options,
+      const Psychoacoustics::DynamicMaskingModelOptions* maskingOptions) {
     return Psychoacoustics::createPsychoacousticModel(type, ArrayPool::create(), calibration,
-      static_cast<int>(sampleRate), getComparisonFrequencyGrid(sampleRate, options));
+      static_cast<int>(sampleRate), getComparisonFrequencyGrid(sampleRate, options), maskingOptions);
   }
 
   bool perceptuallyCompareAudio(
@@ -378,6 +379,9 @@ namespace Evaluation {
     }
     result.overallRmseDb = getRootMeanSquared(allFrameRmseDb.data(), 0, static_cast<int>(allFrameRmseDb.size()));
 
+    measureFlutter(sourceChannels, sourceStart, encodedChannels, encodedStart, numSamples, sampleRate,
+      calibration, result);
+
     return true;
   }
 
@@ -450,6 +454,95 @@ namespace Evaluation {
     outDelaySamples = bestK - maxDelaySamples;
     outIsInverted = (best < 0.0f);
     return true;
+  }
+
+  void measureFlutter(
+      const std::vector<FloatArray>& sourceChannels, size_t sourceStart,
+      const std::vector<FloatArray>& encodedChannels, size_t encodedStart,
+      size_t numSamples, uint32_t sampleRate,
+      const LoudnessCalibration& calibration,
+      PerceptualComparisonResult& result) {
+    constexpr int kFftSize = 2048;
+    constexpr int kHopSize = 512;
+    constexpr int kBinsPerBand = 8; // 172 Hz at 44.1 kHz
+    constexpr float kAudibleRangeDb = 45.0f;
+    constexpr float kMinBandDbSpl = 20.0f;
+    const float regionEdgesHz[] = {0.0f, 500.0f, 2000.0f, 5000.0f, 10000.0f, 16000.0f};
+    constexpr int kNumRegions = 5;
+
+    result.flutterDb = 0.0f;
+    result.flutterRegions.clear();
+    for (int r = 0; r < kNumRegions; ++r) {
+      PerceptualComparisonResult::FlutterRegion region;
+      region.lowHz = regionEdgesHz[r];
+      region.highHz = regionEdgesHz[r + 1];
+      result.flutterRegions.push_back(region);
+    }
+    if (numSamples < static_cast<size_t>(kFftSize) || sampleRate == 0) {
+      return;
+    }
+
+    const FloatArray window = makeHannWindow(kFftSize);
+    float windowSum = 0.0f;
+    for (float w : window) windowSum += w;
+    const float windowGain = windowSum / 2.0f;
+    const int numBands = (kFftSize / 2 - 1) / kBinsPerBand;
+    const float binHz = static_cast<float>(sampleRate) / static_cast<float>(kFftSize);
+    std::vector<int> bandRegion(numBands, -1);
+    for (int b = 0; b < numBands; ++b) {
+      const float centerHz = (1.0f + kBinsPerBand * (b + 0.5f)) * binHz;
+      for (int r = 0; r < kNumRegions; ++r) {
+        if (centerHz >= regionEdgesHz[r] && centerHz < regionEdgesHz[r + 1]) bandRegion[b] = r;
+      }
+    }
+
+    double totalSum = 0.0;
+    size_t totalCount = 0;
+    std::vector<double> regionSum(kNumRegions, 0.0);
+    std::vector<size_t> regionCount(kNumRegions, 0);
+    FloatArray sourceReal, sourceImag, encodedReal, encodedImag;
+    FloatArray levelDiffDb(numBands), previousDiffDb(numBands), sourceBandDb(numBands);
+    std::vector<bool> isAudible(numBands), wasAudible(numBands);
+    for (size_t ch = 0; ch < sourceChannels.size(); ++ch) {
+      std::fill(wasAudible.begin(), wasAudible.end(), false);
+      for (size_t t = 0; t + kFftSize <= numSamples; t += kHopSize) {
+        computeWindowedFftBins(sourceChannels[ch], sourceStart + t, window, sourceReal, sourceImag);
+        computeWindowedFftBins(encodedChannels[ch], encodedStart + t, window, encodedReal, encodedImag);
+        float loudestDb = -1000.0f;
+        for (int b = 0; b < numBands; ++b) {
+          double sourcePower = 0.0, encodedPower = 0.0;
+          for (int i = 1 + b * kBinsPerBand; i < 1 + (b + 1) * kBinsPerBand; ++i) {
+            sourcePower += sourceReal[i] * sourceReal[i] + sourceImag[i] * sourceImag[i];
+            encodedPower += encodedReal[i] * encodedReal[i] + encodedImag[i] * encodedImag[i];
+          }
+          // Per-bin RMS magnitude, normalized so a sine of amplitude A reads A
+          const float sourceMagnitude = static_cast<float>(std::sqrt(sourcePower / kBinsPerBand)) / windowGain;
+          const float encodedMagnitude = static_cast<float>(std::sqrt(encodedPower / kBinsPerBand)) / windowGain;
+          sourceBandDb[b] = calibration.amplitudeToDbSpl(sourceMagnitude);
+          levelDiffDb[b] = calibration.amplitudeToDbSpl(encodedMagnitude) - sourceBandDb[b];
+          loudestDb = std::max(loudestDb, sourceBandDb[b]);
+        }
+        for (int b = 0; b < numBands; ++b) {
+          isAudible[b] = sourceBandDb[b] >= loudestDb - kAudibleRangeDb && sourceBandDb[b] >= kMinBandDbSpl;
+          if (isAudible[b] && wasAudible[b]) {
+            const double jump = std::fabs(levelDiffDb[b] - previousDiffDb[b]);
+            totalSum += jump;
+            ++totalCount;
+            if (bandRegion[b] >= 0) {
+              regionSum[bandRegion[b]] += jump;
+              ++regionCount[bandRegion[b]];
+            }
+          }
+        }
+        std::swap(previousDiffDb, levelDiffDb);
+        std::swap(wasAudible, isAudible);
+      }
+    }
+    result.flutterDb = totalCount > 0 ? static_cast<float>(totalSum / totalCount) : 0.0f;
+    for (int r = 0; r < kNumRegions; ++r) {
+      result.flutterRegions[r].flutterDb = regionCount[r] > 0 ?
+        static_cast<float>(regionSum[r] / regionCount[r]) : 0.0f;
+    }
   }
 
   ComparisonSummary summarizeComparison(const PerceptualComparisonResult& result) {
@@ -528,6 +621,10 @@ namespace Evaluation {
     }
     LogInfo(logCategory, "Perceptual error per frame: median %.2f dB, 95th percentile %.2f dB, worst %.2f dB (frame %d, t=%.3fs)",
       summary.medianDb, summary.percentile95Db, summary.worstDb, summary.worstFrameIndex, summary.worstFrameSeconds);
+    if (result.flutterRegions.size() >= 2) {
+      LogInfo(logCategory, "Flutter (level jumps between 11.6 ms moments): %.2f dB overall, %.2f dB below %.0f Hz",
+        result.flutterDb, result.flutterRegions[0].flutterDb, result.flutterRegions[0].highHz);
+    }
     LogInfo(logCategory, "Overall perceptual error (rMSE, %s model): %.2f dB",
       result.modelName.c_str(), result.overallRmseDb);
   }
@@ -626,6 +723,14 @@ namespace Evaluation {
     fprintf(file, "  \"worstDb\": %.4f,\n", summary.worstDb);
     fprintf(file, "  \"worstFrameIndex\": %d,\n", summary.worstFrameIndex);
     fprintf(file, "  \"worstFrameSeconds\": %.5f,\n", summary.worstFrameSeconds);
+    fprintf(file, "  \"flutterDb\": %.4f,\n", result.flutterDb);
+    fprintf(file, "  \"flutterRegions\": [");
+    for (size_t i = 0; i < result.flutterRegions.size(); ++i) {
+      const auto& region = result.flutterRegions[i];
+      fprintf(file, "%s{\"lowHz\": %.0f, \"highHz\": %.0f, \"flutterDb\": %.4f}",
+        i > 0 ? ", " : "", region.lowHz, region.highHz, region.flutterDb);
+    }
+    fprintf(file, "],\n");
     // Every frame's start sample is firstFrameStartSample + index * hopSize
     fprintf(file, "  \"firstFrameStartSample\": %zu,\n", result.frames.empty() ? 0 : result.frames[0].startSample);
     fprintf(file, "  \"frameRmseDb\": [");
