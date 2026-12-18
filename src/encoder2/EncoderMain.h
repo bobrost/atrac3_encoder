@@ -50,13 +50,16 @@ namespace Encoder2 {
       // the encoding window
       bool initWindowedSubbands(const Atrac3::Atrac3Constants& constants, const std::array<FloatArray,Atrac3::kNumSubbands>& source);
       bool initSpectrumFromSubbands();
-      bool encodeSpectrumToFrame(const Atrac3::Atrac3Constants& constants, const EncodingAlgorithms::EncodingConstants& encodingConstants);
+      // @param useBitAllocation Use perceptual bit allocation (true), or the original constant table (false)
+      bool encodeSpectrumToFrame(const Atrac3::Atrac3Constants& constants,
+        const EncodingAlgorithms::EncodingConstants& encodingConstants, bool useBitAllocation);
       bool encodeSoundUnitToBytes(const Atrac3::Atrac3Constants& constants);
     };
 
     struct EncodingChannel {
       const Atrac3::Atrac3Constants* constants = nullptr;
       const EncodingAlgorithms::EncodingConstants* encodingConstants = nullptr;
+      const EncoderOptions* options = nullptr;
 
       // Encoded output sound units that aren't necessarily 192 bytes each
       std::vector<ByteArray> outputBlocks;
@@ -76,7 +79,8 @@ namespace Encoder2 {
       //void init(const Atrac3::Atrac3Constants* constants);
       void init(
         const Atrac3::Atrac3Constants* constants,
-        const EncodingAlgorithms::EncodingConstants* encodingConstants);
+        const EncodingAlgorithms::EncodingConstants* encodingConstants,
+        const EncoderOptions* options);
       // @return Num QMF output samples generated per channel
       int appendInputSamples(const float* sourceSamples, size_t numSamples);
       // @return Whether continued with no error

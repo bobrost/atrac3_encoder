@@ -28,6 +28,9 @@ namespace Atrac3Encoding {
     std::string outputFilename;
     LogLevel logLevel = LogLevel::Info;
     bool skipEncoding = false;
+    // Whether to choose each spectral block's quantization table with perceptual bit allocation
+    // (true), or use the original constant table for every block, trimming high blocks to fit (false)
+    bool useBitAllocation = true;
     // Decode the encoded result in memory and report its perceptual error against the input
     bool measure = false;
     // If set, also write the full per-frame measurement data as JSON to this file (implies measure)

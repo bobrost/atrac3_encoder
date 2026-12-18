@@ -29,6 +29,8 @@ namespace Encoder2 {
     optionsParser.add({"--measure-json"}, options.measureJsonFilename,
       "Measure (as --measure), and write full per-frame measurement data as JSON to this file "
       "(viewable with tools/wav_compare_viewer.html)");
+    optionsParser.add({"--constant-bits"}, [&](){options.useBitAllocation = false;},
+      "Use the same quantization table for every spectral block, instead of perceptual bit allocation");
     optionsParser.add({"-q","--quiet"}, [&](){options.logLevel = LogLevel::None;}, "No logging");
     optionsParser.add({"--info"}, [&](){options.logLevel = LogLevel::Info;}, "Info level logging (default)");
     optionsParser.add({"-v","--verbose"}, [&](){options.logLevel = LogLevel::Verbose;}, "Verbose logging");
@@ -63,8 +65,10 @@ namespace Encoder2 {
     Atrac3::Atrac3Constants constants;
     EncodingAlgorithms::EncodingConstants encodingConstants(constants);
 
-    _leftChannel.init(&constants, &encodingConstants);
-    _rightChannel.init(&constants, &encodingConstants);
+    _leftChannel.init(&constants, &encodingConstants, &_options);
+    _rightChannel.init(&constants, &encodingConstants, &_options);
+    LogInfo(kLogCategory, "Spectral bit allocation: %s",
+      _options.useBitAllocation ? "perceptual" : "constant table");
     // TODO: handle streaming, stdin, FLAC, javascript hooks, sample rate conversion, mono/stereo, etc.
 
     // Get the input audio data (TODO: don't read the whole file at once)
@@ -182,9 +186,13 @@ namespace Encoder2 {
     return true;
   }
 
-  void EncoderMain::EncodingChannel::init(const Atrac3::Atrac3Constants* c, const EncodingAlgorithms::EncodingConstants* ec) {
+  void EncoderMain::EncodingChannel::init(
+      const Atrac3::Atrac3Constants* c,
+      const EncodingAlgorithms::EncodingConstants* ec,
+      const EncoderOptions* o) {
     constants = c;
     encodingConstants = ec;
+    options = o;
     qmf.init(constants->qmfHalfCoefficients, Atrac3::kQmfEncodingScale);
   }
 
@@ -264,7 +272,7 @@ namespace Encoder2 {
     // TODO: (if option enabled) calculate gain compensation curves, multiple attempts, then update each attempt
     // TODO: (if option enabled) calculate tonal groups, multiple attempts, then update each attempt
     // Encode the spectrum
-    if (!attempt.encodeSpectrumToFrame(*constants, *encodingConstants)) {
+    if (!attempt.encodeSpectrumToFrame(*constants, *encodingConstants, options->useBitAllocation)) {
       LogError(kLogCategory, "Unable to encode spectrum");
       return false;
     }
@@ -391,7 +399,7 @@ namespace Encoder2 {
       const float* inputSignal = subbands[i]->data();
       float* outputFrequencies = &(*spectrum)[i * Atrac3::kNumFrequenciesPerSubband];
       DCT::MDCT_Fast(inputSignal, Atrac3::kNumSamplesPerSubband, outputFrequencies);
-      scaleArrayInPlace(outputFrequencies, Atrac3::kNumFrequenciesInSpectrum, Atrac3::kMdctEncodingScale);
+      scaleArrayInPlace(outputFrequencies, Atrac3::kNumFrequenciesPerSubband, Atrac3::kMdctEncodingScale);
 
       // For odd-numbered subbands, reverse the DCT output to compensate for the frequency reflection
       // that occurs during QMF upper band downsampling (Nyquist sampling theorem)
@@ -404,12 +412,26 @@ namespace Encoder2 {
 
   bool EncoderMain::EncodingAttempt::encodeSpectrumToFrame(
       const Atrac3::Atrac3Constants& constants,
-      const EncodingAlgorithms::EncodingConstants& ec) {
+      const EncodingAlgorithms::EncodingConstants& ec,
+      bool useBitAllocation) {
 
-    const int frameStartSizeBits = frame.calculateFrameSizeBits(constants);
     const int frameMaxSizeBits = maxBlockSizeBytes * 8;
-
     const float* spectrumData = spectrum->data();
+
+    if (useBitAllocation) {
+      // Measure everything except the spectral blocks array, using a minimal 1-block array
+      // (6 header bits plus a 3-bit table selector), then give the rest to the allocator
+      EncoderFrame::SpectralBlocksArray& sba = frame.spectralBlocks;
+      sba.blocks.assign(1, EncoderFrame::SpectralBlock());
+      constants.getSpectralSubbandOffsets(0, sba.blocks[0].bfuStartFrequency, sba.blocks[0].bfuNumFrequencies);
+      const int minimalFrameBits = frame.calculateFrameSizeBits(constants);
+      if (minimalFrameBits < 0) {
+        return false;
+      }
+      constexpr int kMinimalSpectralArrayBits = 6 + 3;
+      const int availableBits = frameMaxSizeBits - (minimalFrameBits - kMinimalSpectralArrayBits);
+      return EncodingAlgorithms::allocateSpectralBits(constants, ec, spectrumData, availableBits, sba);
+    }
 
     // Encode a basic VLC encoding
     EncoderFrame::SpectralBlocksArray& sba = frame.spectralBlocks;

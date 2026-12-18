@@ -1,9 +1,13 @@
 #include "EncodingAlgorithms.h"
 #include "CodingTable.h"
+#include "evaluation/Psychoacoustics.h"
+#include <algorithm>
+#include <cmath>
+#include <limits>
 
 namespace EncodingAlgorithms {
 
-  EncodingConstants::EncodingConstants(const Atrac3::Atrac3Constants& constants)
+  EncodingConstants::EncodingConstants(const Atrac3::Atrac3Constants& constants, float referenceSplDb)
     : vlcIndirection(VlcTable1IndirectCoding(constants.huffmanTables[1], constants.vlcTable1Mantissas)) {
     const auto& h = constants.huffmanTables;
     vlcTables = {
@@ -16,6 +20,17 @@ namespace EncodingAlgorithms {
       {nb[0], mq[0]}, {nb[1], mq[1]}, {nb[2], mq[2]}, {nb[3], mq[3]},
       {nb[4], mq[4]}, {nb[5], mq[5]}, {nb[6], mq[6]}, {nb[7], mq[7]},
     };
+
+    // Spectrum index k covers the frequency band centered at (k + 0.5) * (22050 / 1024) Hz
+    constexpr float kFullScaleSpectrumAmplitude = 32768.0f;
+    constexpr float kNyquistHz = 22050.0f;
+    const int numFrequencies = Atrac3::kNumFrequenciesInSpectrum;
+    spectrumHearingThresholds.resize(numFrequencies);
+    for (int k = 0; k < numFrequencies; ++k) {
+      float hz = (static_cast<float>(k) + 0.5f) * kNyquistHz / static_cast<float>(numFrequencies);
+      float thresholdDbFS = Psychoacoustics::getAbsoluteThresholdOfHearingDbSpl(hz) - referenceSplDb;
+      spectrumHearingThresholds[k] = kFullScaleSpectrumAmplitude * std::pow(10.0f, thresholdDbFS / 20.0f);
+    }
   }
 
 
@@ -89,19 +104,31 @@ namespace EncodingAlgorithms {
     const float scaleFactor = atracConstants.getScaleFactor(scaleFactorIndex);
 
     // The VLC table 1 uses indirection to convert a single encoded index into an
-    // ordered pair from the [-1,0,1] value set
+    // ordered pair from the [-1,0,1] value set. The result has one mantissa per value: the first
+    // of each pair carries the shared code, and the second has a 0-bit (empty) code.
     if (codingTableIndex == 1 && codingMode == CodingMode::VariableLength) {
       // It must be an even number of values
       if (numValues % 2 != 0) return false;
-      result.resize(numValues/2);
+      const float outputScale = scaleFactor * atracConstants.inverseQuantization[1];
+      auto quantize = [&](float v) {
+        return std::clamp(static_cast<int>(std::roundf(v / outputScale)), -1, 1);
+      };
+      result.resize(numValues);
       for (int i=0; i<numValues; i+=2) {
-        ICodingTable::Entry e = encodingConstants.vlcIndirection.encodeWithRounding(
-          values[startOffset+i], values[startOffset+i+1]);
-        result[i/2] = {
+        int v1 = quantize(values[startOffset+i]);
+        int v2 = quantize(values[startOffset+i+1]);
+        ICodingTable::Entry e = encodingConstants.vlcIndirection.encodePair(v1, v2);
+        result[i] = {
           .numBits=e.numBits,
           .bitCode=e.bitCode,
-          .value=e.value,
-          .scaledValue = static_cast<float>(e.value) * scaleFactor,
+          .value=v1,
+          .scaledValue = static_cast<float>(v1) * outputScale,
+        };
+        result[i+1] = {
+          .numBits=0,
+          .bitCode=0,
+          .value=v2,
+          .scaledValue = static_cast<float>(v2) * outputScale,
         };
       }
       return true;
@@ -116,6 +143,220 @@ namespace EncodingAlgorithms {
       return calculateMantissas(table, values, startOffset, numValues, scaleFactor, result);
     }
     return false;
+  }
+
+  float calculatePerceptualErrorCost(
+      const float* spectrum, int startOffset, int numValues,
+      const std::vector<Mantissa>& mantissas,
+      const FloatArray& hearingThresholds) {
+    const bool isEncoded = !mantissas.empty();
+    float cost = 0.0f;
+    for (int i = 0; i < numValues; ++i) {
+      const int k = startOffset + i;
+      const float decoded = isEncoded ? mantissas[i].scaledValue : 0.0f;
+      const float error = std::fabs(spectrum[k] - decoded);
+      const float threshold = hearingThresholds[k];
+      if (error > threshold) {
+        const float dbAboveThreshold = 20.0f * std::log10(error / threshold);
+        cost += dbAboveThreshold * dbAboveThreshold;
+      }
+    }
+    return cost;
+  }
+
+  namespace {
+    constexpr int kNumTables = 8;
+    constexpr int kNumBlocks = 32;
+    // Bits for the spectral blocks array header: 5-bit block count and 1-bit coding mode
+    constexpr int kSpectralHeaderBits = 6;
+    // Bits per block for its table selector, always present for every block in the array
+    constexpr int kTableSelectorBits = 3;
+    // Bits per encoded block for its scale factor index
+    constexpr int kScaleFactorBits = 6;
+
+    // One way to encode a single block: its size and resulting perceptual error
+    struct BlockOption {
+      bool isValid = false;
+      int bits = 0; // scale factor and mantissa bits (excludes the always-present table selector)
+      float cost = 0.0f;
+      int scaleFactorIndex = 0;
+    };
+
+    struct AllocationResult {
+      bool isValid = false;
+      float totalCost = 0.0f;
+      int totalBits = 0;
+      std::array<int, kNumBlocks> tables = {};
+    };
+
+    // Greedy allocation plus bit-trading refinement for one coding mode, given each block's options
+    AllocationResult allocateForOptions(
+        const std::array<std::array<BlockOption, kNumTables>, kNumBlocks>& options, int budgetBits) {
+      AllocationResult r;
+      r.tables.fill(0);
+      int usedBits = 0;
+
+      auto fillGreedily = [&]() {
+        while (true) {
+          int bestBlock = -1, bestTable = -1;
+          float bestEfficiency = 0.0f;
+          for (int b = 0; b < kNumBlocks; ++b) {
+            const BlockOption& current = options[b][r.tables[b]];
+            for (int t = 0; t < kNumTables; ++t) {
+              const BlockOption& o = options[b][t];
+              if (!o.isValid || t == r.tables[b]) continue;
+              const float costReduction = current.cost - o.cost;
+              const int extraBits = o.bits - current.bits;
+              if (costReduction <= 0.0f || usedBits + extraBits > budgetBits) continue;
+              const float efficiency = (extraBits <= 0) ?
+                std::numeric_limits<float>::infinity() : costReduction / static_cast<float>(extraBits);
+              if (efficiency > bestEfficiency) {
+                bestEfficiency = efficiency;
+                bestBlock = b;
+                bestTable = t;
+              }
+            }
+          }
+          if (bestBlock < 0) return;
+          usedBits += options[bestBlock][bestTable].bits - options[bestBlock][r.tables[bestBlock]].bits;
+          r.tables[bestBlock] = bestTable;
+        }
+      };
+
+      // Find the single most valuable trade: downgrade block j to fund an upgrade of block i that
+      // doesn't otherwise fit. @return Whether a trade was made
+      auto tradeOnce = [&]() {
+        float bestNetGain = 0.0f;
+        int bestI = -1, bestTi = -1, bestJ = -1, bestTj = -1;
+        for (int i = 0; i < kNumBlocks; ++i) {
+          const BlockOption& currentI = options[i][r.tables[i]];
+          for (int ti = 0; ti < kNumTables; ++ti) {
+            const BlockOption& upgrade = options[i][ti];
+            if (!upgrade.isValid || ti == r.tables[i]) continue;
+            const float gain = currentI.cost - upgrade.cost;
+            const int bitsNeeded = usedBits + (upgrade.bits - currentI.bits) - budgetBits;
+            if (gain <= bestNetGain || bitsNeeded <= 0) continue;
+            for (int j = 0; j < kNumBlocks; ++j) {
+              if (j == i) continue;
+              const BlockOption& currentJ = options[j][r.tables[j]];
+              for (int tj = 0; tj < kNumTables; ++tj) {
+                const BlockOption& downgrade = options[j][tj];
+                if (!downgrade.isValid || tj == r.tables[j]) continue;
+                if (currentJ.bits - downgrade.bits < bitsNeeded) continue;
+                const float netGain = gain - (downgrade.cost - currentJ.cost);
+                if (netGain > bestNetGain) {
+                  bestNetGain = netGain;
+                  bestI = i; bestTi = ti; bestJ = j; bestTj = tj;
+                }
+              }
+            }
+          }
+        }
+        if (bestI < 0) return false;
+        usedBits += (options[bestI][bestTi].bits - options[bestI][r.tables[bestI]].bits)
+          + (options[bestJ][bestTj].bits - options[bestJ][r.tables[bestJ]].bits);
+        r.tables[bestI] = bestTi;
+        r.tables[bestJ] = bestTj;
+        return true;
+      };
+
+      fillGreedily();
+      // Bounded, since each trade strictly lowers the total cost but can be slow to converge
+      constexpr int kMaxTrades = 16;
+      for (int trade = 0; trade < kMaxTrades && tradeOnce(); ++trade) {
+        fillGreedily();
+      }
+
+      r.isValid = true;
+      r.totalBits = usedBits;
+      for (int b = 0; b < kNumBlocks; ++b) {
+        r.totalCost += options[b][r.tables[b]].cost;
+      }
+      return r;
+    }
+  }
+
+  bool allocateSpectralBits(
+      const Atrac3::Atrac3Constants& atracConstants,
+      const EncodingConstants& constants,
+      const float* spectrum,
+      int availableBits,
+      EncoderFrame::SpectralBlocksArray& result) {
+    // Every block's table selector is always written, so reserve those bits up front
+    const int budgetBits = availableBits - kSpectralHeaderBits - kNumBlocks * kTableSelectorBits;
+    if (budgetBits < 0) {
+      return false;
+    }
+    const FloatArray& thresholds = constants.spectrumHearingThresholds;
+    const std::vector<Mantissa> noMantissas;
+    std::vector<Mantissa> mantissas;
+
+    AllocationResult best;
+    CodingMode bestMode = CodingMode::VariableLength;
+    for (CodingMode mode : {CodingMode::VariableLength, CodingMode::ConstantLength}) {
+      // Measure every block and table option for this coding mode
+      std::array<std::array<BlockOption, kNumTables>, kNumBlocks> options;
+      for (int b = 0; b < kNumBlocks; ++b) {
+        int start = 0, size = 0;
+        atracConstants.getSpectralSubbandOffsets(b, start, size);
+        const int scaleFactorIndex = selectScaleFactorIndex(atracConstants, getAbsMax(spectrum, start, size));
+        BlockOption& unencoded = options[b][0];
+        unencoded.isValid = true;
+        unencoded.cost = calculatePerceptualErrorCost(spectrum, start, size, noMantissas, thresholds);
+        for (int t = 1; t < kNumTables; ++t) {
+          if (mode == CodingMode::ConstantLength && t == 1) {
+            continue; // CLC doesn't use table 1
+          }
+          if (!encodeMantissas(atracConstants, constants, spectrum, start, size,
+              mode, scaleFactorIndex, t, mantissas)) {
+            continue;
+          }
+          BlockOption& o = options[b][t];
+          o.isValid = true;
+          o.scaleFactorIndex = scaleFactorIndex;
+          o.bits = kScaleFactorBits;
+          for (const Mantissa& m : mantissas) {
+            o.bits += m.numBits;
+          }
+          o.cost = calculatePerceptualErrorCost(spectrum, start, size, mantissas, thresholds);
+        }
+      }
+      AllocationResult r = allocateForOptions(options, budgetBits);
+      if (r.isValid && (!best.isValid || r.totalCost < best.totalCost ||
+          (r.totalCost == best.totalCost && r.totalBits < best.totalBits))) {
+        best = r;
+        bestMode = mode;
+      }
+    }
+    if (!best.isValid) {
+      return false;
+    }
+
+    // Trim trailing unencoded blocks (keeping at least one), then encode the chosen tables
+    int numBlocks = kNumBlocks;
+    while (numBlocks > 1 && best.tables[numBlocks - 1] == 0) {
+      --numBlocks;
+    }
+    result.codingMode = bestMode;
+    result.blocks.assign(numBlocks, EncoderFrame::SpectralBlock());
+    for (int b = 0; b < numBlocks; ++b) {
+      EncoderFrame::SpectralBlock& block = result.blocks[b];
+      atracConstants.getSpectralSubbandOffsets(b, block.bfuStartFrequency, block.bfuNumFrequencies);
+      block.tableSelector = best.tables[b];
+      if (block.tableSelector == 0) {
+        block.scaleFactorIndex = 0;
+        block.values.clear();
+        continue;
+      }
+      block.scaleFactorIndex = selectScaleFactorIndex(atracConstants,
+        getAbsMax(spectrum, block.bfuStartFrequency, block.bfuNumFrequencies));
+      if (!encodeMantissas(atracConstants, constants, spectrum,
+          block.bfuStartFrequency, block.bfuNumFrequencies,
+          bestMode, block.scaleFactorIndex, block.tableSelector, block.values)) {
+        return false;
+      }
+    }
+    return true;
   }
 
 } // namespace
