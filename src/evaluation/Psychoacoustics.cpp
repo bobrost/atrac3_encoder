@@ -4,18 +4,29 @@
 
 namespace Psychoacoustics {
 
-  float calculatePerceptualErrorDb(float targetGainDbSpl, float encodedGainDbSpl, float perceptualThresholdDbSpl) {
-    float errDb = std::fabsf(targetGainDbSpl - encodedGainDbSpl);
-    return std::max(0.0f, errDb - perceptualThresholdDbSpl);
+  float perceptualErrorAboveThresholdDb(float errorSignalDbSpl, float perceptualThresholdDbSpl) {
+    return std::max(0.0f, errorSignalDbSpl - perceptualThresholdDbSpl);
   }
 
-  void calculatePerceptualErrorDb(int numFrequencies,
-    const float* targetGainsDbSpl,
-    const float* encodedGainsDbSpl,
+  void perceptualErrorAboveThresholdDb(int numFrequencies,
+    const float* errorSignalsDbSpl,
     const float* perceptualThresholdsDbSpl,
     float* outPerceptualErrorDb) {
     for (int i=0; i<numFrequencies; ++i) {
-      outPerceptualErrorDb[i] = calculatePerceptualErrorDb(targetGainsDbSpl[i], encodedGainsDbSpl[i], perceptualThresholdsDbSpl[i]);
+      outPerceptualErrorDb[i] = perceptualErrorAboveThresholdDb(errorSignalsDbSpl[i], perceptualThresholdsDbSpl[i]);
+    }
+  }
+
+  float signalToMaskRatioDb(float signalLevelDbSpl, float maskingThresholdDbSpl) {
+    return signalLevelDbSpl - maskingThresholdDbSpl;
+  }
+
+  void signalToMaskRatioDb(int numFrequencies,
+    const float* signalLevelsDbSpl,
+    const float* maskingThresholdsDbSpl,
+    float* outSignalToMaskRatioDb) {
+    for (int i=0; i<numFrequencies; ++i) {
+      outSignalToMaskRatioDb[i] = signalToMaskRatioDb(signalLevelsDbSpl[i], maskingThresholdsDbSpl[i]);
     }
   }
 
@@ -51,16 +62,6 @@ namespace Psychoacoustics {
     // Convert from Hz to dB SPL
     for (float& v : values) {
       v = getAbsoluteThresholdOfHearingDbSpl(v);
-    }
-    return values;
-  }
-
-  FloatArray generateATHTableDbFS(int sampleRate, int fftSize, float referenceFullScaleDbSpl){
-    // First get the thresholds in dB SPL
-    FloatArray values = generateATHTableDbSpl(sampleRate, fftSize);
-    // Subtract the full scale reference to convert from dB SPL to dBFS
-    for (float& v : values) {
-      v -= referenceFullScaleDbSpl;
     }
     return values;
   }

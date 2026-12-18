@@ -35,7 +35,7 @@ namespace Encoder2 {
 
 
   bool EncoderMain::run(int argn, char** argv) {
-    _options.inputFilename = "data/bjork_play_dead_pcm.wav";
+    _options.inputFilename = "data_local/bjork_play_dead_pcm.wav";
     _options.outputFilename = "output_lp2.wav";
     // Get the configuration
     if (!parseCommandLineOptions(_options, argn, argv)) {

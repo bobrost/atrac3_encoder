@@ -1,0 +1,501 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>WAV Compare Viewer</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #16181d;
+    --panel: #1f232b;
+    --text: #e6e8ec;
+    --muted: #8a90a0;
+    --border: #2c313c;
+    --source: #4fb0ff;
+    --encoded: #ff9d4f;
+    --error: #ff4f6c;
+    --threshold: #6a7182;
+    --accent: #4fd0a0;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+    height: 100%;
+  }
+  #app {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+  }
+  header {
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    flex-wrap: wrap;
+    background: var(--panel);
+  }
+  header h1 {
+    font-size: 15px;
+    font-weight: 600;
+    margin: 0;
+    color: var(--text);
+    white-space: nowrap;
+  }
+  #fileInput { color: var(--muted); font-size: 13px; }
+  #summary {
+    font-size: 12px;
+    color: var(--muted);
+    display: flex;
+    gap: 14px;
+    flex-wrap: wrap;
+  }
+  #summary b { color: var(--text); font-weight: 600; }
+  #status {
+    font-size: 12px;
+    color: var(--muted);
+    margin-left: auto;
+  }
+  main {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    padding: 12px 16px;
+    gap: 10px;
+    min-height: 0;
+  }
+  #plotWrap {
+    flex: 1;
+    min-height: 0;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    position: relative;
+  }
+  #plot { width: 100%; height: 100%; display: block; }
+  #errorPlotWrap {
+    height: 90px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+  }
+  #errorPlot { width: 100%; height: 100%; display: block; }
+  #legend {
+    position: absolute;
+    top: 10px;
+    right: 14px;
+    font-size: 12px;
+    display: flex;
+    gap: 14px;
+    background: rgba(0,0,0,0.25);
+    padding: 4px 10px;
+    border-radius: 6px;
+  }
+  #legend span { display: flex; align-items: center; gap: 5px; }
+  .swatch { width: 12px; height: 3px; display: inline-block; border-radius: 2px; }
+  #controls {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 14px;
+  }
+  #controls button {
+    background: #2a2f3a;
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 12px;
+    cursor: pointer;
+    font-size: 13px;
+  }
+  #controls button:hover { background: #333a48; }
+  #controls button:active { background: var(--accent); color: #0b0d10; }
+  #frameSlider { flex: 1; accent-color: var(--accent); }
+  #frameLabel {
+    font-variant-numeric: tabular-nums;
+    font-size: 12px;
+    color: var(--muted);
+    min-width: 210px;
+    text-align: right;
+  }
+  #empty {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+    color: var(--muted);
+    font-size: 13px;
+    text-align: center;
+    padding: 20px;
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1>WAV Compare Viewer</h1>
+    <input type="file" id="fileInput" accept="application/json,.json">
+    <div id="summary"></div>
+    <div id="status"></div>
+  </header>
+  <main>
+    <div id="plotWrap">
+      <canvas id="plot"></canvas>
+      <div id="legend">
+        <span><i class="swatch" style="background:var(--source)"></i>source (lossless)</span>
+        <span><i class="swatch" style="background:var(--encoded)"></i>encoded (lossy)</span>
+        <span><i class="swatch" style="background:var(--threshold)"></i>threshold of hearing (dB SPL)</span>
+        <span><i class="swatch" style="background:var(--error)"></i>perceptual error</span>
+      </div>
+      <div id="empty">Load a comparison JSON file (produced by <code>compare --output-json</code>) to begin.</div>
+    </div>
+    <div id="errorPlotWrap"><canvas id="errorPlot"></canvas></div>
+    <div id="controls">
+      <button id="playBtn" disabled>▶ Play</button>
+      <button id="stepBackBtn" disabled>⏮</button>
+      <button id="stepFwdBtn" disabled>⏭</button>
+      <input type="range" id="frameSlider" min="0" max="0" value="0" step="1" disabled>
+      <div id="frameLabel">–</div>
+    </div>
+  </main>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  let data = null;
+  let playing = false;
+  let playTimer = null;
+
+  const fileInput = document.getElementById('fileInput');
+  const summaryEl = document.getElementById('summary');
+  const statusEl = document.getElementById('status');
+  const emptyEl = document.getElementById('empty');
+  const plotCanvas = document.getElementById('plot');
+  const errorCanvas = document.getElementById('errorPlot');
+  const slider = document.getElementById('frameSlider');
+  const frameLabel = document.getElementById('frameLabel');
+  const playBtn = document.getElementById('playBtn');
+  const stepBackBtn = document.getElementById('stepBackBtn');
+  const stepFwdBtn = document.getElementById('stepFwdBtn');
+
+  fileInput.addEventListener('change', onFileSelected);
+  slider.addEventListener('input', () => render());
+  playBtn.addEventListener('click', togglePlay);
+  stepBackBtn.addEventListener('click', () => stepFrame(-1));
+  stepFwdBtn.addEventListener('click', () => stepFrame(1));
+  window.addEventListener('resize', () => render());
+
+  function onFileSelected(evt) {
+    const file = evt.target.files && evt.target.files[0];
+    if (!file) return;
+    setPlaying(false);
+    statusEl.textContent = 'Loading ' + file.name + ' (' + formatBytes(file.size) + ')...';
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        statusEl.textContent = 'Parsing JSON...';
+        // Defer so the "Parsing..." status has a chance to paint before the (blocking) parse.
+        setTimeout(() => {
+          try {
+            data = JSON.parse(reader.result);
+            onDataLoaded(file);
+          } catch (err) {
+            statusEl.textContent = 'Failed to parse JSON: ' + err.message;
+          }
+        }, 10);
+      } catch (err) {
+        statusEl.textContent = 'Failed to load file: ' + err.message;
+      }
+    };
+    reader.onerror = () => { statusEl.textContent = 'Failed to read file.'; };
+    reader.readAsText(file);
+  }
+
+  function onDataLoaded(file) {
+    emptyEl.style.display = 'none';
+    statusEl.textContent = 'Loaded ' + file.name + ' (' + formatBytes(file.size) + ')';
+
+    const numFrames = (data.frames || []).length;
+    summaryEl.innerHTML =
+      '<span>sampleRate <b>' + data.sampleRate + ' Hz</b></span>' +
+      '<span>channels <b>' + data.numChannels + '</b></span>' +
+      '<span>fftSize <b>' + data.fftSize + '</b></span>' +
+      '<span>hop <b>' + data.hopSize + '</b></span>' +
+      '<span>frames <b>' + numFrames + '</b></span>' +
+      '<span>overall rMSE <b>' + fmt(data.overallRmseDb) + ' dB</b></span>';
+
+    slider.min = 0;
+    slider.max = Math.max(0, numFrames - 1);
+    slider.value = 0;
+    slider.disabled = numFrames === 0;
+    playBtn.disabled = numFrames === 0;
+    stepBackBtn.disabled = numFrames === 0;
+    stepFwdBtn.disabled = numFrames === 0;
+
+    render();
+  }
+
+  function stepFrame(delta) {
+    const max = parseInt(slider.max, 10);
+    let v = parseInt(slider.value, 10) + delta;
+    v = Math.max(0, Math.min(max, v));
+    slider.value = v;
+    render();
+  }
+
+  function togglePlay() {
+    setPlaying(!playing);
+  }
+
+  function setPlaying(shouldPlay) {
+    playing = shouldPlay;
+    playBtn.textContent = playing ? '⏸ Pause' : '▶ Play';
+    if (playTimer) {
+      clearInterval(playTimer);
+      playTimer = null;
+    }
+    if (playing) {
+      playTimer = setInterval(() => {
+        const max = parseInt(slider.max, 10);
+        let v = parseInt(slider.value, 10) + 1;
+        if (v > max) {
+          v = 0;
+        }
+        slider.value = v;
+        render();
+      }, 40);
+    }
+  }
+
+  function fmt(v, digits) {
+    if (v === undefined || v === null || Number.isNaN(v)) return '–';
+    return v.toFixed(digits === undefined ? 2 : digits);
+  }
+
+  function formatBytes(n) {
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+    return (n / (1024 * 1024)).toFixed(1) + ' MB';
+  }
+
+  function render() {
+    if (!data || !data.frames || data.frames.length === 0) return;
+    const frameIndex = parseInt(slider.value, 10);
+    const frame = data.frames[frameIndex];
+    if (!frame) return;
+
+    frameLabel.textContent =
+      'frame ' + frame.frameIndex + ' / ' + (data.frames.length - 1) +
+      '  ·  t=' + fmt(frame.timeSeconds, 3) + 's' +
+      '  ·  rMSE ' + fmt(frame.rmseDb) + ' dB';
+
+    drawSpectrum(frame);
+    drawErrorStrip(frame);
+  }
+
+  // Map a value in [domainMin, domainMax] to pixel range [rangeMin, rangeMax]
+  function lerp(v, domainMin, domainMax, rangeMin, rangeMax) {
+    const t = (v - domainMin) / (domainMax - domainMin);
+    return rangeMin + t * (rangeMax - rangeMin);
+  }
+
+  function setupCanvas(canvas) {
+    const rect = canvas.parentElement.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.max(1, Math.floor(rect.width * dpr));
+    canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return { ctx, width: rect.width, height: rect.height };
+  }
+
+  const style = getComputedStyle(document.documentElement);
+  const colorSource = style.getPropertyValue('--source').trim();
+  const colorEncoded = style.getPropertyValue('--encoded').trim();
+  const colorThreshold = style.getPropertyValue('--threshold').trim();
+  const colorError = style.getPropertyValue('--error').trim();
+  const colorMuted = style.getPropertyValue('--muted').trim();
+  const colorBorder = style.getPropertyValue('--border').trim();
+
+  function drawSpectrum(frame) {
+    const { ctx, width, height } = setupCanvas(plotCanvas);
+    ctx.clearRect(0, 0, width, height);
+
+    const freqs = data.frequenciesHz;
+    const numBins = freqs.length;
+    const margin = { left: 46, right: 14, top: 14, bottom: 22 };
+    const plotW = width - margin.left - margin.right;
+    const plotH = height - margin.top - margin.bottom;
+
+    const dbMin = -20, dbMax = 140;
+
+    function x(binIndex) {
+      return freqToX(freqs[binIndex] || 0, margin, plotW);
+    }
+    function y(db) {
+      return margin.top + lerp(clamp(db, dbMin, dbMax), dbMax, dbMin, 0, plotH);
+    }
+
+    // Gridlines + dB labels
+    ctx.strokeStyle = colorBorder;
+    ctx.fillStyle = colorMuted;
+    ctx.font = '10px -apple-system, sans-serif';
+    ctx.lineWidth = 1;
+    for (let db = Math.floor(dbMax / 20) * 20; db >= dbMin; db -= 20) {
+      const yy = y(db);
+      ctx.beginPath();
+      ctx.moveTo(margin.left, yy);
+      ctx.lineTo(margin.left + plotW, yy);
+      ctx.stroke();
+      ctx.fillText(db + ' dB', 4, yy + 3);
+    }
+    // Frequency gridlines at octave-band centers, evenly spaced (like piano octaves)
+    OCTAVE_GRID_HZ.forEach((f) => {
+      const xx = freqToX(f, margin, plotW);
+      ctx.beginPath();
+      ctx.moveTo(xx, margin.top);
+      ctx.lineTo(xx, margin.top + plotH);
+      ctx.strokeStyle = 'rgba(255,255,255,0.05)';
+      ctx.stroke();
+      ctx.fillStyle = colorMuted;
+      const label = f >= 1000 ? (f / 1000) + 'k' : String(f);
+      ctx.fillText(label, xx - 8, margin.top + plotH + 14);
+    });
+
+    // Shaded region between source and encoded, tinted by error magnitude
+    if (frame.errorDb && frame.errorDb.length === numBins) {
+      for (let i = 0; i < numBins - 1; i++) {
+        const err = Math.max(frame.errorDb[i], frame.errorDb[i + 1]);
+        if (err <= 0) continue;
+        const alpha = clamp(err / 12, 0.06, 0.55);
+        ctx.fillStyle = hexToRgba(colorError, alpha);
+        ctx.beginPath();
+        ctx.moveTo(x(i), y(frame.sourceDbSpl[i]));
+        ctx.lineTo(x(i + 1), y(frame.sourceDbSpl[i + 1]));
+        ctx.lineTo(x(i + 1), y(frame.encodedDbSpl[i + 1]));
+        ctx.lineTo(x(i), y(frame.encodedDbSpl[i]));
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
+    // Threshold of hearing curve
+    if (data.thresholdDbSpl) {
+      drawLine(ctx, data.thresholdDbSpl, x, y, colorThreshold, 1, [4, 3]);
+    }
+
+    // Source and encoded spectra
+    drawLine(ctx, frame.sourceDbSpl, x, y, colorSource, 1.6);
+    drawLine(ctx, frame.encodedDbSpl, x, y, colorEncoded, 1.6);
+
+    // Measured perceptual error curve, in dB (drawn last so it's not obscured by the other lines)
+    if (frame.errorDb && frame.errorDb.length === numBins) {
+      drawLine(ctx, frame.errorDb, x, y, colorError, 1.4);
+    }
+
+    // Axis border
+    ctx.strokeStyle = colorBorder;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(margin.left, margin.top, plotW, plotH);
+  }
+
+  function drawErrorStrip(frame) {
+    const { ctx, width, height } = setupCanvas(errorCanvas);
+    ctx.clearRect(0, 0, width, height);
+    if (!frame.errorDb || frame.errorDb.length === 0) {
+      ctx.fillStyle = colorMuted;
+      ctx.font = '11px -apple-system, sans-serif';
+      ctx.fillText('Per-bin error data not present in this JSON (re-run compare with --output-json).', 10, height / 2);
+      return;
+    }
+
+    const margin = { left: 46, right: 14, top: 8, bottom: 8 };
+    const plotW = width - margin.left - margin.right;
+    const plotH = height - margin.top - margin.bottom;
+    const numBins = frame.errorDb.length;
+    const errMax = 24;
+
+    const freqs = data.frequenciesHz;
+
+    ctx.strokeStyle = colorBorder;
+    ctx.strokeRect(margin.left, margin.top, plotW, plotH);
+
+    const barW = Math.max(1, plotW / numBins);
+    for (let i = 0; i < numBins; i++) {
+      const err = clamp(frame.errorDb[i], 0, errMax);
+      if (err <= 0) continue;
+      const xx = freqToX(freqs[i] || 0, margin, plotW);
+      const h = lerp(err, 0, errMax, 0, plotH);
+      const alpha = clamp(err / errMax, 0.15, 1);
+      ctx.fillStyle = hexToRgba(colorError, alpha);
+      ctx.fillRect(xx, margin.top + plotH - h, Math.max(1, barW), h);
+    }
+
+    ctx.fillStyle = colorMuted;
+    ctx.font = '10px -apple-system, sans-serif';
+    ctx.fillText('error (dB, capped at ' + errMax + ')', margin.left, margin.top - 1 < 8 ? 9 : margin.top - 1);
+  }
+
+  function drawLine(ctx, values, xFn, yFn, color, lineWidth, dash) {
+    ctx.beginPath();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lineWidth || 1;
+    ctx.setLineDash(dash || []);
+    for (let i = 0; i < values.length; i++) {
+      const xx = xFn(i);
+      const yy = yFn(values[i]);
+      if (i === 0) ctx.moveTo(xx, yy);
+      else ctx.lineTo(xx, yy);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  function clamp(v, lo, hi) {
+    return Math.max(lo, Math.min(hi, v));
+  }
+
+  // Audible frequency range used for the log-frequency axis. Anchoring to a physically meaningful
+  // range (rather than the FFT's own bin 0, which is 0 Hz / DC) keeps every octave an equal width,
+  // matching how a piano keyboard lays out its keys, instead of wasting a huge fraction of the plot
+  // on the near-zero gap below the lowest bin that actually carries any content.
+  const AUDIBLE_FREQ_MIN = 20;
+  const AUDIBLE_FREQ_MAX = 20000;
+  // Standard octave-band center frequencies: evenly spaced on this log axis, like piano octaves.
+  const OCTAVE_GRID_HZ = [31.5, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+  // Extra warp applied on top of the log-frequency position (>1 compresses the low end and
+  // expands the mid/upper end; 1 = pure log/piano-octave spacing). Codec quantization error
+  // tends to show up more in the mid/upper bands, so this trades a bit of low-end resolution
+  // for more horizontal room where errors are most likely to be visible.
+  const FREQ_AXIS_EXPONENT = 1.3;
+
+  // Map a frequency in Hz to an x pixel coordinate on the (warped) log-frequency axis, clamped
+  // to the audible range (so the DC bin, and anything above 20kHz, land pinned at the plot edges
+  // instead of distorting the scale).
+  function freqToX(f, margin, plotW) {
+    const clamped = clamp(f, AUDIBLE_FREQ_MIN, AUDIBLE_FREQ_MAX);
+    const t = (Math.log10(clamped) - Math.log10(AUDIBLE_FREQ_MIN)) / (Math.log10(AUDIBLE_FREQ_MAX) - Math.log10(AUDIBLE_FREQ_MIN));
+    return margin.left + Math.pow(t, FREQ_AXIS_EXPONENT) * plotW;
+  }
+
+  function hexToRgba(hex, alpha) {
+    const h = hex.replace('#', '');
+    const r = parseInt(h.substring(0, 2), 16);
+    const g = parseInt(h.substring(2, 4), 16);
+    const b = parseInt(h.substring(4, 6), 16);
+    return 'rgba(' + r + ',' + g + ',' + b + ',' + alpha + ')';
+  }
+})();
+</script>
+</body>
+</html>

@@ -3,8 +3,13 @@ build/**
 /decoder
 /encoder
 /test
+/compare
 
 unused/
 .vscode
 
-output_lp2.wav
+# data/ is committed (small test fixtures); data_local/ holds local-only test audio and notes.
+/data_local/
+*.wav
+/compared.json
+/research/

@@ -18,10 +18,14 @@ namespace Evaluation {
     int fftSize = 512;
     // Fraction of each frame that overlaps with the next, e.g. 0.5 = 50% overlap
     float overlapFraction = 0.5f;
-    // The assumed loudness, in dB SPL, of a 0 dBFS (full-scale) signal. Used to calibrate
-    // the absolute threshold of hearing curve against digital full-scale amplitudes.
+    // The assumed loudness, in dB SPL, of a 0 dBFS (full-scale) signal. Used to convert the
+    // FFT bin amplitudes (measured relative to full scale) into dB SPL, the same physical
+    // units as the absolute threshold of hearing curve, so both source/encoded amplitudes and
+    // the threshold can be compared and reasoned about directly (and stay positive for
+    // typical listening levels, instead of the large negative dBFS values a purely digital
+    // scale would produce). 96 dB SPL is a common assumption for calibrated 16-bit playback.
     float referenceSplDb = 96.0f;
-    // If true, each FramePerceptualError also retains its per-bin source/encoded dBFS
+    // If true, each FramePerceptualError also retains its per-bin source/encoded dB SPL
     // spectrums and per-bin error array (needed to write out full JSON detail via
     // writeComparisonResultJson). Costs significant memory for long files.
     bool storePerBinSpectrums = false;
@@ -37,9 +41,9 @@ namespace Evaluation {
     float rmseDb = 0.0f;
 
     // Per-bin data, only populated when PerceptualComparisonOptions::storePerBinSpectrums is true.
-    // Each is sized (fftSize/2 + 1), averaged across channels.
-    FloatArray sourceDbFS;
-    FloatArray encodedDbFS;
+    // Each is sized (fftSize/2 + 1), averaged across channels, in dB SPL.
+    FloatArray sourceDbSpl;
+    FloatArray encodedDbSpl;
     FloatArray errorDb;
   };
 
@@ -54,8 +58,8 @@ namespace Evaluation {
     int hopSize = 0;
     // Center frequency, in Hz, of each FFT bin (size fftSize/2 + 1)
     FloatArray frequenciesHz;
-    // Absolute threshold of hearing, in dBFS, for each FFT bin (size fftSize/2 + 1)
-    FloatArray thresholdDbFS;
+    // Absolute threshold of hearing, in dB SPL, for each FFT bin (size fftSize/2 + 1)
+    FloatArray thresholdDbSpl;
     std::vector<FramePerceptualError> frames;
     // rMSE, in decibels, of every frame's rmseDb across the whole comparison
     float overallRmseDb = 0.0f;

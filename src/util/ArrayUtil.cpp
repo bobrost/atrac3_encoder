@@ -93,6 +93,13 @@ void copyArrayValues(const FloatArray& source, int sourceOffset,
     copyArrayValues(&source[sourceOffset], &target[targetOffset], numValues);
 }
 
+void copyWindowedArrayValues(const float* source, const float* window, float* outTarget, int numValues) {
+  for (int i=0; i<numValues; ++i) {
+    outTarget[i] = source[i] * window[i];
+  }
+}
+
+
 
 void copyAndZeroPad(const ByteArray& source, uint8_t* target, size_t targetSize) {
   memset(target, 0, targetSize);

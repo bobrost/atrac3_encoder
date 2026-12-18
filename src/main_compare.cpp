@@ -1,3 +1,4 @@
+#include <stdexcept>
 #include <string>
 
 #include "evaluation/Evaluation.h"
@@ -52,10 +53,53 @@ perceptual_error[f] = max(0, abs(dB_original[f] - dB_encoded[f]) - masking_thres
 
 */
 
+void logDebugBinInfo(const Evaluation::PerceptualComparisonResult& result) {
+  const int frameIndex = 910;
+  const int binIndex = 5;
+  if (frameIndex >= static_cast<int>(result.frames.size())) {
+    return;
+  }
+  const Evaluation::FramePerceptualError& frame = result.frames[frameIndex];
+  // Per-bin spectrums are only stored when JSON output was requested
+  if (binIndex >= static_cast<int>(frame.errorDb.size())) {
+    return;
+  }
+
+  LogInfo(kLogCategory, "Bin %d, frequency %0.02f Hz, threshold %0.01f db SPL, signal %0.01f dB SPL, encoded %0.01f dB SPL, error %0.01f dB",
+    binIndex, result.frequenciesHz[binIndex],
+    result.thresholdDbSpl[binIndex],
+    frame.sourceDbSpl[binIndex],
+    frame.encodedDbSpl[binIndex],
+    frame.errorDb[binIndex]
+  );
+}
+/*
+void debugBinError() {
+
+      float computeFftBinErrorDb(
+      const float sourceReal, const float sourceImag,
+      const float encodedReal, const float encodedImag,
+      const float thresholdDbSpl, const float fullScaleDbSpl) {
+      // get magnitude of the complex error vector
+      const float errMagnitude = calculateMagnitude(encodedReal - sourceReal, encodedImag - sourceImag);
+      // convert linear amplitude to dBFS
+      const float errDbFS = 20.0f * std::log10f(std::max(errMagnitude, kMinLinearMagnitudeDifference)); // negative value
+      // offset to convert from dBFS to dB SPL
+      const float errDbSpl = errDbFS + fullScaleDbSpl;
+      return (errDbSpl - thresholdDbSpl);
+    }
+return 0;
+
+}
+*/
+
 int main(int argn, char** argv) {
   PrintfLogger logger;
   logger.setLevel(LogLevel::Info);
   ILogger::Set(&logger);
+
+//  debugBinError();
+//  return 0;
 
   // Set up initial options, and parse command line flags
   EvaluationOptions options;
@@ -65,9 +109,14 @@ int main(int argn, char** argv) {
   logger.setLevel(options.logLevel);
 
   Evaluation::PerceptualComparisonOptions comparisonOptions;
-  comparisonOptions.fftSize = std::stoi(options.fftSizeArg);
-  comparisonOptions.overlapFraction = std::stof(options.overlapArg);
-  comparisonOptions.referenceSplDb = std::stof(options.referenceSplDbArg);
+  try {
+    comparisonOptions.fftSize = std::stoi(options.fftSizeArg);
+    comparisonOptions.overlapFraction = std::stof(options.overlapArg);
+    comparisonOptions.referenceSplDb = std::stof(options.referenceSplDbArg);
+  } catch (const std::exception&) {
+    LogError(kLogCategory, "Invalid numeric value for --fft-size, --overlap, or --reference-spl");
+    return -1;
+  }
   comparisonOptions.storePerBinSpectrums = !options.outputJsonFilename.empty();
 
   LogInfo(kLogCategory, "Comparing lossless '%s' against encoded '%s' (fftSize=%d, overlap=%.0f%%)",
@@ -80,12 +129,15 @@ int main(int argn, char** argv) {
     return -1;
   }
 
+  /*
   for (const Evaluation::FramePerceptualError& frame : result.frames) {
     double timeSeconds = result.sampleRate > 0 ?
       static_cast<double>(frame.startSample) / static_cast<double>(result.sampleRate) : 0.0;
-    LogInfo(kLogCategory, "Frame %d (t=%.3fs): %.2f dB perceptual error (rMSE)",
-      frame.frameIndex, timeSeconds, frame.rmseDb);
+      LogInfo(kLogCategory, "Frame %d (t=%.3fs): %.2f dB perceptual error (rMSE)",
+        frame.frameIndex, timeSeconds, frame.rmseDb);
   }
+  */
+  logDebugBinInfo(result);
 
   LogInfo(kLogCategory, "Analyzed %d frames over %d samples. Overall perceptual error (rMSE): %.2f dB",
     (int)result.frames.size(), (int)result.numSamplesAnalyzed, result.overallRmseDb);

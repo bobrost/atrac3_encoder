@@ -45,8 +45,8 @@ int main1(int argn, char** argv) {
 
   // Set up initial options, and parse command line flags
   Atrac3Encoder_v1::EncoderOptions options;
-  //options.inputFilename = "data/play_dead_atrac3_lp2.wav";
-  options.inputFilename = "data/bjork_play_dead_pcm.wav";
+  //options.inputFilename = "data_local/play_dead_atrac3_lp2.wav";
+  options.inputFilename = "data_local/bjork_play_dead_pcm.wav";
   options.outputFilename = "output_lp2.wav";
   if (!parseCommandLineOptions(options, argn, argv)) {
     return -1;

@@ -99,7 +99,7 @@ int main(int argn, char** argv) {
 
   // Set up initial options
   DecoderOptions options;
-  options.inputFilename = "data/play_dead_atrac3_lp2.wav";
+  options.inputFilename = "data_local/play_dead_atrac3_lp2.wav";
   options.outputFilename = "output.wav";
 
   // Parse options from the command line

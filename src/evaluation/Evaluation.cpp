@@ -26,8 +26,15 @@ namespace Evaluation {
   namespace {
     constexpr const char* kLogCategory = "Evaluation";
     // Full-scale amplitude of a 16-bit PCM sample, used as the 0 dBFS reference
-    constexpr float kFullScaleAmplitude = 32768.0f;
-    constexpr float kMinAmplitudeFloor = 1e-6f;
+    constexpr float kFullScale16BitSampleAmplitude = 32768.0f;
+    // Floor applied to amplitude fractions before taking a log, expressed as a fraction of full
+    // scale (1e-6 of full scale is -120 dBFS), so a silent bin doesn't produce -infinity dB
+    constexpr float kMinFullScaleAmplitudeFraction = 1e-6f;
+    // Floor applied to a linear-domain magnitude difference before taking a log, so two nearly
+    // (or exactly) identical magnitudes don't produce -infinity dB
+    constexpr float kMinLinearMagnitudeDifference = 1e-6f;
+
+
 
     // Periodic Hann window (sums to fftSize/2 gain for a coherent tone, used to normalize FFT bins
     // back to their approximate input amplitude)
@@ -39,38 +46,161 @@ namespace Evaluation {
       return window;
     }
 
-    // Compute per-bin amplitude in dBFS for one windowed frame of samples, via FFT.
+    // Compute one frame's windowed FFT, in raw (unnormalized) complex digital-sample-amplitude
+    // units - i.e. the same amplitude scale as the original 16-bit PCM samples, not yet reduced
+    // to a magnitude or converted to decibels.
     // @param samples Source channel samples (full length, not just this frame)
     // @param frameStart Offset into samples where this analysis frame begins
     // @param window Analysis window, its size determines the FFT size
-    // @param windowGain Normalization factor (sum of window coefficients / 2) for a coherent tone
-    // @param outDb Result buffer of size (window.size()/2 + 1), amplitude in dBFS per bin
-    void computeFrameSpectrumDbFS(
-        const FloatArray& samples, size_t frameStart,
-        const FloatArray& window, float windowGain,
-        FloatArray& outDbFS) {
-      // Keep static arrays for reuse
-      static FloatArray real;
-      static FloatArray imag;
-
-      // Initialize the arrays (real = windowed signal, imag = 0) and perform FFT
+    // @param outRealSampleAmplitude Result buffer (size fftSize), real component per FFT bin
+    // @param outImagSampleAmplitude Result buffer (size fftSize), imaginary component per FFT bin
+    void computeWindowedFftBins(
+        const FloatArray& samples, size_t frameStart, const FloatArray& window,
+        FloatArray& outRealSampleAmplitude, FloatArray& outImagSampleAmplitude) {
       int fftSize = static_cast<int>(window.size());
-      real.resize(fftSize);
-      imag.assign(fftSize, 0.0f);
-      for (int i = 0; i < fftSize; ++i) {
-        real[i] = samples[frameStart + i] * window[i];
-      }
-      FFT::forwardFFT(real.data(), imag.data(), fftSize);
+      outRealSampleAmplitude.resize(fftSize);
+      outImagSampleAmplitude.assign(fftSize, 0.0f);
+      copyWindowedArrayValues(&samples[frameStart], window.data(), outRealSampleAmplitude.data(), fftSize);
+      FFT::forwardFFT(outRealSampleAmplitude.data(), outImagSampleAmplitude.data(), fftSize);
+    }
 
-      // Convert FFT values to dBFS
-      int numBins = fftSize / 2 + 1;
-      outDbFS.resize(numBins);
+    // Convert one complex FFT bin (in raw, windowed digital-sample-amplitude units, i.e. the
+    // output of computeWindowedFftBins) into that bin's magnitude, expressed as a physical
+    // loudness in dB SPL. Used for both the source and encoded spectrums; see
+    // dbSplMagnitudeDifferenceToDbSpl below for how their magnitudes are then compared.
+    // @param realSampleAmplitude Real component of the FFT bin, digital-sample-amplitude units
+    // @param imagSampleAmplitude Imaginary component of the FFT bin, digital-sample-amplitude units
+    // @param windowGain Normalization factor (sum of window coefficients / 2) for a coherent tone
+    // @param referenceSplDb The assumed dB SPL loudness of a 0 dBFS (full-scale) signal, used to
+    //   convert the FFT's digital-full-scale amplitude into physical dB SPL units
+    // @return The bin's loudness in dB SPL
+    float fftBinToDbSpl(float realSampleAmplitude, float imagSampleAmplitude, float windowGain, float referenceSplDb) {
+      float magnitudeSampleAmplitude = calculateMagnitude(realSampleAmplitude, imagSampleAmplitude) / windowGain;
+      float fullScaleAmplitudeFraction = std::max(
+        magnitudeSampleAmplitude / kFullScale16BitSampleAmplitude, kMinFullScaleAmplitudeFraction);
+      return gainToDecibels(fullScaleAmplitudeFraction) + referenceSplDb;
+    }
+
+    // Array form of fftBinToDbSpl: converts an entire complex FFT spectrum (as produced by
+    // computeWindowedFftBins) to dB SPL, one bin at a time.
+    // @param realSampleAmplitude Real components of the FFT bins, digital-sample-amplitude units
+    // @param imagSampleAmplitude Imaginary components of the FFT bins, digital-sample-amplitude units
+    // @param numBins Number of bins to convert (starting at index 0 of the input arrays)
+    // @param windowGain Normalization factor (sum of window coefficients / 2) for a coherent tone
+    // @param referenceSplDb The assumed dB SPL loudness of a 0 dBFS (full-scale) signal
+    // @param outDbSpl Result buffer of size numBins, loudness in dB SPL per bin
+    void fftSpectrumToDbSpl(
+        const FloatArray& realSampleAmplitude, const FloatArray& imagSampleAmplitude, int numBins,
+        float windowGain, float referenceSplDb, FloatArray& outDbSpl) {
+      outDbSpl.resize(numBins);
       for (int i = 0; i < numBins; ++i) {
-        float magnitude = calculateMagnitude(real[i], imag[i]) / windowGain;
-        float amplitudeFraction = std::max(magnitude / kFullScaleAmplitude, kMinAmplitudeFloor);
-        outDbFS[i] = gainToDecibels(amplitudeFraction);
+        outDbSpl[i] = fftBinToDbSpl(realSampleAmplitude[i], imagSampleAmplitude[i], windowGain, referenceSplDb);
       }
     }
+
+    // Convert two magnitude readings (already in dB SPL) into the loudness, in dB SPL, of the
+    // difference between them - i.e. how much louder or quieter that frequency became, not a
+    // phase-aware complex difference. This intentionally discards phase: human hearing is largely
+    // insensitive to the phase of steady-state content (a pure time delay, for example, changes
+    // only phase and is inaudible on its own), so comparing magnitudes is the perceptually
+    // meaningful measurement, and it's naturally robust to small sample misalignment between the
+    // two files being compared, unlike a complex/phase-aware difference would be.
+    // The conversion happens in linear amplitude space, not dB space, because dB values don't
+    // subtract directly (dB(A) - dB(B) != dB(A - B)). The physical reference pressure cancels out
+    // of the algebra, so no re-calibration constant is needed even though both inputs are already
+    // calibrated dB SPL values.
+    // @param sourceMagnitudeDbSpl Loudness of the source signal at this frequency, in dB SPL
+    // @param encodedMagnitudeDbSpl Loudness of the encoded signal at this frequency, in dB SPL
+    // @return Loudness, in dB SPL, of the magnitude difference between the two
+    float dbSplMagnitudeDifferenceToDbSpl(float sourceMagnitudeDbSpl, float encodedMagnitudeDbSpl) {
+      float sourceLinearMagnitude = std::pow(10.0f, sourceMagnitudeDbSpl / 20.0f);
+      float encodedLinearMagnitude = std::pow(10.0f, encodedMagnitudeDbSpl / 20.0f);
+      float linearMagnitudeDifference = std::max(
+        std::fabs(sourceLinearMagnitude - encodedLinearMagnitude), kMinLinearMagnitudeDifference);
+      return 20.0f * std::log10(linearMagnitudeDifference);
+    }
+
+    // Array form of dbSplMagnitudeDifferenceToDbSpl: converts two entire dB SPL spectrums (as
+    // produced by fftSpectrumToDbSpl) into the per-bin loudness of their magnitude difference.
+    // @param sourceMagnitudesDbSpl Source spectrum loudness per bin, in dB SPL (size numBins)
+    // @param encodedMagnitudesDbSpl Encoded spectrum loudness per bin, in dB SPL (size numBins)
+    // @param numBins Number of bins to compute
+    // @param outErrorDbSpl Result buffer of size numBins, loudness of the error signal in dB SPL per bin
+    void dbSplMagnitudeDifferenceToDbSpl(
+        const FloatArray& sourceMagnitudesDbSpl, const FloatArray& encodedMagnitudesDbSpl, int numBins,
+        FloatArray& outErrorDbSpl) {
+      outErrorDbSpl.resize(numBins);
+      for (int i = 0; i < numBins; ++i) {
+        outErrorDbSpl[i] = dbSplMagnitudeDifferenceToDbSpl(sourceMagnitudesDbSpl[i], encodedMagnitudesDbSpl[i]);
+      }
+    }
+
+    // @param amplitude A value nominally 0-1, already converted to the normalized range
+    // @return A value in decibels, generally negative (quiet is closer to -120, loud is closer to 0)
+    inline float amplitudeToDbFS(float amplitude) {
+      // Floor applied to amplitude fractions before taking a log, expressed as a fraction of full
+      // scale (1e-6 of full scale is -120 dBFS), so a silent bin doesn't produce -infinity dB
+      constexpr float kMinFullScaleAmplitudeFraction = 1e-6f;
+      amplitude = std::max(amplitude, kMinFullScaleAmplitudeFraction);
+      return 20.0f * std::log10(std::abs(amplitude));
+    }
+
+
+    // Get the audible error in dB
+    // Assumes the incoming signal is in normalized range (0-1 magnitude)
+    float computeFftBinErrorDb(
+      const float sourceReal, const float sourceImag,
+      const float encodedReal, const float encodedImag,
+      const float thresholdDbSpl, const float fullScaleDbSpl, bool shouldLog) {
+
+      // get magnitude of the complex error vector
+      //const float errMagnitude = calculateMagnitude(encodedReal - sourceReal, encodedImag - sourceImag);
+      const float sourceMag = calculateMagnitude(sourceReal, sourceImag);
+      const float encodedMag = calculateMagnitude(encodedReal, encodedImag);
+      const float errMag = std::abs(sourceMag - encodedMag);
+
+      //const float sourceDbSpl = amplitudeToDbSpl(sourceMag, kFullScale16BitSampleAmplitude, fullScaleDbSpl);
+      //const float encodedDbSpl = amplitudeToDbSpl(encodedMag, kFullScale16BitSampleAmplitude, fullScaleDbSpl);
+      const float sourceDbFS = amplitudeToDbFS(sourceMag);
+      const float encodedDbFS = amplitudeToDbFS(encodedMag);
+      const float errDbFS = amplitudeToDbFS(errMag);
+
+
+      // convert linear amplitude to dBFS
+      //const float errDbFS = 20.0f * std::log10f(std::max(errMag, kMinLinearMagnitudeDifference)); // negative value
+      // offset to convert from dBFS to dB SPL
+      const float errDbSpl = errDbFS + fullScaleDbSpl;
+      const float audibleErrDb = std::max(0.0f, errDbSpl - thresholdDbSpl);
+
+      if (shouldLog) {
+        constexpr float scale = 32768.0f;
+        LogInfo(kLogCategory, "source:  (%0.02f, %0.02f, mag %0.02f, %0.1f dB SPL)", sourceReal*scale, sourceImag*scale, sourceMag*scale, sourceDbFS + fullScaleDbSpl);
+        LogInfo(kLogCategory, "encoded: (%0.02f, %0.02f, mag %0.02f, %0.1f dB SPL)", encodedReal*scale, encodedImag*scale, encodedMag*scale, encodedDbFS + fullScaleDbSpl);
+        LogInfo(kLogCategory, "errMag %0.02f, errDbFS %0.01f, errDbSpl %0.01f, audibleErrDb %0.01f", errMag*scale, errDbFS, errDbSpl, audibleErrDb);
+
+        //LogInfo(kLogCategory, "source:  (%0.02f, %0.02f, mag %0.02f, %0.1f dB SPL)", sourceReal, sourceImag, sourceMag, sourceDbFS + fullScaleDbSpl);
+        //LogInfo(kLogCategory, "encoded: (%0.02f, %0.02f, mag %0.02f, %0.1f dB SPL)", encodedReal, encodedImag, encodedMag, encodedDbFS + fullScaleDbSpl);
+        //LogInfo(kLogCategory, "errMag %0.02f, errDbFS %0.01f, errDbSpl %0.01f", errMag, errDbFS, errDbSpl);
+      }
+      return audibleErrDb;
+    }
+
+
+    void computeFftBinErrorsDb(
+        const FloatArray& sourceReal, const FloatArray& sourceImag,
+        const FloatArray& encodedReal, const FloatArray& encodedImag,
+        const FloatArray& thresholdDbSpl, float fullScaleDbSpl,
+        int numBins, float gainScale,
+        FloatArray& outErrorDb, bool shouldLog) {
+      outErrorDb.resize(numBins);
+      for (int i=0; i<numBins; ++i) {
+        outErrorDb[i] = computeFftBinErrorDb(
+          sourceReal[i] * gainScale, sourceImag[i] * gainScale,
+          encodedReal[i] * gainScale, encodedImag[i] * gainScale,
+          thresholdDbSpl[i], fullScaleDbSpl, shouldLog && i==5);
+      }
+    }
+
   }
 
 
@@ -85,8 +215,9 @@ namespace Evaluation {
     result.options = options;
 
     // Verify options are valid
-    if (options.fftSize <= 0 || (options.fftSize % 2) != 0) {
-      LogError(kLogCategory, "fftSize must be a positive even number (got %d)", options.fftSize);
+    // The FFT is radix-2, so it only works on power-of-two sizes
+    if (options.fftSize < 2 || (options.fftSize & (options.fftSize - 1)) != 0) {
+      LogError(kLogCategory, "fftSize must be a power of two, at least 2 (got %d)", options.fftSize);
       return false;
     }
     if (options.overlapFraction < 0.0f || options.overlapFraction >= 1.0f) {
@@ -146,33 +277,52 @@ namespace Evaluation {
     }
     float windowGain = windowSum / 2.0f;
 
-    FloatArray athDbFS = Psychoacoustics::generateATHTableDbFS(
-      result.sampleRate, fftSize, options.referenceSplDb);
+    FloatArray athDbSpl = Psychoacoustics::generateATHTableDbSpl(result.sampleRate, fftSize);
 
     result.hopSize = hopSize;
     result.frequenciesHz = Psychoacoustics::generateFftFrequencyLookupTable(result.sampleRate, fftSize);
-    result.thresholdDbFS = athDbFS;
+    result.thresholdDbSpl = athDbSpl;
 
-    // Allocate and calculate the spectrums in dBFS, and error in dB
-    FloatArray sourceDbFS, encodedDbFS, perBinErrorDb(numBins), frameErrorDb(numBins);
-    FloatArray frameSourceDbFS(numBins), frameEncodedDbFS(numBins);
+    // Allocate and calculate the spectrums in dB SPL, and error in dB
+    FloatArray sourceReal, sourceImag, encodedReal, encodedImag;
+    FloatArray sourceDbSpl, encodedDbSpl, errorSignalDbSpl, perBinErrorDb(numBins), frameErrorDb(numBins);
+    FloatArray frameSourceDbSpl(numBins), frameEncodedDbSpl(numBins);
     int frameIndex = 0;
     float channelScale = 1.0f / static_cast<float>(numChannels); // average error if stereo channels
     for (size_t frameStart = 0; frameStart + fftSize <= numSamples; frameStart += hopSize, ++frameIndex) {
       std::fill(frameErrorDb.begin(), frameErrorDb.end(), 0.0f);
-      std::fill(frameSourceDbFS.begin(), frameSourceDbFS.end(), 0.0f);
-      std::fill(frameEncodedDbFS.begin(), frameEncodedDbFS.end(), 0.0f);
+      std::fill(frameSourceDbSpl.begin(), frameSourceDbSpl.end(), 0.0f);
+      std::fill(frameEncodedDbSpl.begin(), frameEncodedDbSpl.end(), 0.0f);
       for (size_t ch = 0; ch < numChannels; ++ch) {
-        computeFrameSpectrumDbFS(sourceAudio.channels[ch], frameStart, window, windowGain, sourceDbFS);
-        computeFrameSpectrumDbFS(encodedAudio.channels[ch], frameStart, window, windowGain, encodedDbFS);
-        Psychoacoustics::calculatePerceptualErrorDb(
+        computeWindowedFftBins(sourceAudio.channels[ch], frameStart, window, sourceReal, sourceImag);
+        computeWindowedFftBins(encodedAudio.channels[ch], frameStart, window, encodedReal, encodedImag);
+
+        // Loudness of the source and encoded signals themselves, in dB SPL (kept for display/JSON)
+        fftSpectrumToDbSpl(sourceReal, sourceImag, numBins, windowGain, options.referenceSplDb, sourceDbSpl);
+        fftSpectrumToDbSpl(encodedReal, encodedImag, numBins, windowGain, options.referenceSplDb, encodedDbSpl);
+
+
+        /*
+        // Loudness of the error signal, in dB SPL, from the magnitude difference (phase ignored)
+        dbSplMagnitudeDifferenceToDbSpl(sourceDbSpl, encodedDbSpl, numBins, errorSignalDbSpl);
+        Psychoacoustics::perceptualErrorAboveThresholdDb(
           numBins,
-          sourceDbFS.data(), encodedDbFS.data(),
-          athDbFS.data(), perBinErrorDb.data());
+          errorSignalDbSpl.data(),
+          athDbSpl.data(), perBinErrorDb.data());
+        */
+        const float sampleScale = 1.0f / (32768 * windowGain);
+        const bool shouldLog = (ch==0 && frameIndex==910);
+        computeFftBinErrorsDb(
+          sourceReal, sourceImag, encodedReal, encodedImag,
+          athDbSpl, options.referenceSplDb,
+          numBins, sampleScale,
+          perBinErrorDb, shouldLog);
+
+
         for (int i = 0; i < numBins; ++i) {
           frameErrorDb[i] += perBinErrorDb[i] * channelScale;
-          frameSourceDbFS[i] += sourceDbFS[i] * channelScale;
-          frameEncodedDbFS[i] += encodedDbFS[i] * channelScale;
+          frameSourceDbSpl[i] += sourceDbSpl[i] * channelScale;
+          frameEncodedDbSpl[i] += encodedDbSpl[i] * channelScale;
         }
       }
 
@@ -182,8 +332,8 @@ namespace Evaluation {
       frameResult.startSample = frameStart;
       frameResult.rmseDb = getRootMeanSquared(frameErrorDb.data(), 0, numBins);
       if (options.storePerBinSpectrums) {
-        frameResult.sourceDbFS = frameSourceDbFS;
-        frameResult.encodedDbFS = frameEncodedDbFS;
+        frameResult.sourceDbSpl = frameSourceDbSpl;
+        frameResult.encodedDbSpl = frameEncodedDbSpl;
         frameResult.errorDb = frameErrorDb;
       }
       result.frames.push_back(frameResult);
@@ -237,8 +387,8 @@ namespace Evaluation {
     writeJsonFloatArray(file, result.frequenciesHz, 3);
     fprintf(file, ",\n");
 
-    fprintf(file, "  \"thresholdDbFS\": ");
-    writeJsonFloatArray(file, result.thresholdDbFS, 1);
+    fprintf(file, "  \"thresholdDbSpl\": ");
+    writeJsonFloatArray(file, result.thresholdDbSpl, 1);
     fprintf(file, ",\n");
 
     fprintf(file, "  \"frames\": [\n");
@@ -251,10 +401,10 @@ namespace Evaluation {
       fprintf(file, "      \"startSample\": %zu,\n", frame.startSample);
       fprintf(file, "      \"timeSeconds\": %.5f,\n", timeSeconds);
       fprintf(file, "      \"rmseDb\": %.1f,\n", frame.rmseDb);
-      fprintf(file, "      \"sourceDbFS\": ");
-      writeJsonFloatArray(file, frame.sourceDbFS, 1);
-      fprintf(file, ",\n      \"encodedDbFS\": ");
-      writeJsonFloatArray(file, frame.encodedDbFS, 1);
+      fprintf(file, "      \"sourceDbSpl\": ");
+      writeJsonFloatArray(file, frame.sourceDbSpl, 1);
+      fprintf(file, ",\n      \"encodedDbSpl\": ");
+      writeJsonFloatArray(file, frame.encodedDbSpl, 1);
       fprintf(file, ",\n      \"errorDb\": ");
       writeJsonFloatArray(file, frame.errorDb, 1);
       fprintf(file, "\n    }%s\n", (i + 1 < result.frames.size()) ? "," : "");

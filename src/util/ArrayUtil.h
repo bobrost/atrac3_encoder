@@ -33,6 +33,7 @@ void scaleArrayInPlace(float* values, const float* scaleValues, int numValues);
 void copyArrayValues(const float* source, float* target, int numValues);
 void copyArrayValues(const FloatArray& source, int sourceOffset,
   FloatArray& target, int targetOffset, int numValues);
+void copyWindowedArrayValues(const float* source, const float* window, float* outTarget, int numValues);
 
 void copyAndZeroPad(const ByteArray& source, uint8_t* target, size_t targetSize);
 
