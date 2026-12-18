@@ -21,6 +21,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { Spreadsheet } from "./Spreadsheet.mjs";
 
 const REPO_ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
@@ -294,11 +295,7 @@ async function main() {
   const score = (id, metric = PRIMARY_METRIC) => results[id][metric].overallRmseDb;
   const change = (id, metric) => {
     const before = previous?.results?.[id]?.[metric]?.overallRmseDb;
-    if (before === undefined) {
-      return "";
-    }
-    const delta = score(id, metric) - before;
-    return Math.abs(delta) >= 0.005 ? (delta > 0 ? "+" : "") + delta.toFixed(2) : "0";
+    return before === undefined ? undefined : score(id, metric) - before;
   };
 
   const ranked = [...entryIds].sort((a, b) => score(a) - score(b));
@@ -311,18 +308,36 @@ async function main() {
     "**Flutter** is how much the encoded level, relative to the source, jumps between successive 11.6 ms moments " +
     "(averaged over audible 172 Hz bands; **bass** is below 500 Hz), which the per-frame error can't see. " +
     `Ranked by the \`${PRIMARY_METRIC}\` metric.`, "");
-  lines.push(`| Rank | Encoder | Overall | 95th pct | Worst clip | Worst frame | Flutter | Bass flutter | Overall (\`${METRICS[1]}\`) | Change | Encode time |`);
-  lines.push("|---|---|---|---|---|---|---|---|---|---|---|");
+  const ranking = new Spreadsheet([
+    { title: "Rank", precision: 0 },
+    "Encoder",
+    "Overall",
+    "95th pct",
+    "Worst clip",
+    "Worst frame",
+    "Flutter",
+    "Bass flutter",
+    `Overall (\`${METRICS[1]}\`)`,
+    { title: "Change", signed: true },
+    { title: "Encode time (s)", precision: 1 },
+  ]);
   ranked.forEach((id, i) => {
     const r = results[id][PRIMARY_METRIC];
-    const worstClip = r.worstClip ? `${r.worstClipDb.toFixed(2)} (${r.worstClip})` : "";
-    const name = id.startsWith("ours_") ? `**${names[id]}**` : names[id];
-    const seconds = results[id].encodeSeconds;
-    lines.push(`| ${i + 1} | ${name} | ${r.overallRmseDb.toFixed(2)} | ${r.percentile95Db.toFixed(2)} | ${worstClip} | ` +
-      `${r.worstDb.toFixed(1)} at ${formatTime(r.worstFrameSeconds)} | ${r.flutterDb.toFixed(2)} | ` +
-      `${r.flutterRegions[0].flutterDb.toFixed(2)} | ${score(id, METRICS[1]).toFixed(2)} | ` +
-      `${change(id, PRIMARY_METRIC)} | ${seconds ? seconds.toFixed(1) + " s" : ""} |`);
+    ranking.addRow([
+      i + 1,
+      id.startsWith("ours_") ? `**${names[id]}**` : names[id],
+      r.overallRmseDb,
+      r.percentile95Db,
+      r.worstClip ? `${r.worstClipDb.toFixed(2)} (${r.worstClip})` : undefined,
+      `${r.worstDb.toFixed(1)} at ${formatTime(r.worstFrameSeconds)}`,
+      r.flutterDb,
+      r.flutterRegions[0].flutterDb,
+      score(id, METRICS[1]),
+      change(id, PRIMARY_METRIC),
+      results[id].encodeSeconds,
+    ]);
   });
+  lines.push(...ranking.toMarkdownLines());
   lines.push("");
   lines.push(`Change is the overall \`${PRIMARY_METRIC}\` score's change since the previous run` +
     (previous ? ` (${previous.time}, commit ${previous.commit}).` : " (none yet)."), "");
@@ -342,12 +357,11 @@ async function main() {
 
   if (clips.length > 0) {
     lines.push(`## Clips (\`${PRIMARY_METRIC}\` overall per clip)`, "");
-    lines.push(`| Clip | ${ranked.join(" | ")} |`);
-    lines.push(`|---|${"---|".repeat(ranked.length)}`);
+    const clipTable = new Spreadsheet(["Clip", ...ranked]);
     for (const clip of clips) {
-      const row = ranked.map((id) => results[id][PRIMARY_METRIC].clipDb?.[clip.name]);
-      lines.push(`| ${clip.name} | ${row.map((v) => (v === undefined ? "" : v.toFixed(2))).join(" | ")} |`);
+      clipTable.addRow([clip.name, ...ranked.map((id) => results[id][PRIMARY_METRIC].clipDb?.[clip.name])]);
     }
+    lines.push(...clipTable.toMarkdownLines());
     lines.push("");
   }
 
