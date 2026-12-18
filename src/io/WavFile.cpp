@@ -298,14 +298,12 @@ namespace WavFileInternal {
       const std::vector<uint8_t> extraData = {}
       ) {
     
-    if (bytesPerSecond == 0) {
-      bytesPerSecond =
-        static_cast<uint32_t>(bitsPerSample) *
-        static_cast<uint32_t>(numChannels) *
-        samplesPerSecond;
-    }
     if (blockAlign == kInvalidBlockAlign) {
+      // Bytes per sample frame (one sample of every channel)
       blockAlign = numChannels * (bitsPerSample/8);
+    }
+    if (bytesPerSecond == 0) {
+      bytesPerSecond = static_cast<uint32_t>(blockAlign) * samplesPerSecond;
     }
     uint8_t* writeCursor = result;
 
