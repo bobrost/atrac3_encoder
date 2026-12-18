@@ -11,10 +11,7 @@
 #include "util/Stopwatch.h"
 //#include "io/PcmStereoAudioDataReader.h"
 
-//#include "encoder/Atrac3Encoder.h"
-//#include "encoder2/Atrac3Encoder.h"
-
-#include "encoder2/EncoderMain.h"
+#include "encoder/EncoderMain.h"
 
 #if 0
 namespace {
@@ -190,6 +187,6 @@ int main(int argn, char** argv) {
   ILogger::Set(&logger);
 
   //return main1(argn, argv);
-  Encoder2::EncoderMain e;
+  Encoder::EncoderMain e;
   return e.run(argn, argv) ? 0 : 1;
 }

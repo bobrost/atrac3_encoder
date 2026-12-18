@@ -4,6 +4,8 @@
 #include <vector>
 #include <cstdint>
 #include "util/ArrayUtil.h"
+#include "psychoacoustics/PsychoacousticModel.h"
+#include <memory>
 
 namespace Evaluation {
 
@@ -18,13 +20,14 @@ namespace Evaluation {
     int fftSize = 512;
     // Fraction of each frame that overlaps with the next, e.g. 0.5 = 50% overlap
     float overlapFraction = 0.5f;
-    // The assumed loudness, in dB SPL, of a 0 dBFS (full-scale) signal. Used to convert the
-    // FFT bin amplitudes (measured relative to full scale) into dB SPL, the same physical
-    // units as the absolute threshold of hearing curve, so both source/encoded amplitudes and
-    // the threshold can be compared and reasoned about directly (and stay positive for
-    // typical listening levels, instead of the large negative dBFS values a purely digital
-    // scale would produce). 96 dB SPL is a common assumption for calibrated 16-bit playback.
-    float referenceSplDb = 96.0f;
+    // Delay of the encoded audio relative to the source, in samples: source sample i is compared
+    // with encoded sample i + encodedDelaySamples (negative if the encoded audio is early).
+    // Decoders often add a delay, which a frame-by-frame comparison must undo
+    int encodedDelaySamples = 0;
+    // If true, find the delay automatically (see findEncodedDelay) instead of using encodedDelaySamples
+    bool autoAlign = false;
+    // Largest delay, in samples either way, that autoAlign searches
+    int maxAutoAlignSamples = 8192;
     // If true, each FramePerceptualError also retains its per-bin source/encoded dB SPL
     // spectrums and per-bin error array (needed to write out full JSON detail via
     // writeComparisonResultJson). Costs significant memory for long files.
@@ -41,9 +44,11 @@ namespace Evaluation {
     float rmseDb = 0.0f;
 
     // Per-bin data, only populated when PerceptualComparisonOptions::storePerBinSpectrums is true.
-    // Each is sized (fftSize/2 + 1), averaged across channels, in dB SPL.
+    // Each is sized (fftSize/2 + 1), averaged across channels: the source, encoded, and
+    // threshold levels in dB SPL, and the error above the threshold in dB.
     FloatArray sourceDbSpl;
     FloatArray encodedDbSpl;
+    FloatArray thresholdDbSpl;
     FloatArray errorDb;
   };
 
@@ -51,22 +56,47 @@ namespace Evaluation {
   struct PerceptualComparisonResult {
     uint32_t sampleRate = 0;
     uint16_t numChannels = 0;
-    // Number of samples actually analyzed (the shorter of the two files' lengths)
+    // Number of samples actually analyzed (the overlap of the two signals, after the delay)
     size_t numSamplesAnalyzed = 0;
+    // The delay of the encoded audio that was compensated for (see encodedDelaySamples)
+    int encodedDelaySamples = 0;
+    // Whether the encoded audio is polarity inverted (found by autoAlign; it doesn't affect the
+    // score, which compares magnitudes)
+    bool isEncodedInverted = false;
     PerceptualComparisonOptions options;
     // Number of samples between the start of consecutive analysis frames
     int hopSize = 0;
     // Center frequency, in Hz, of each FFT bin (size fftSize/2 + 1)
     FloatArray frequenciesHz;
-    // Absolute threshold of hearing, in dB SPL, for each FFT bin (size fftSize/2 + 1)
+    // Name of the psychoacoustic model that supplied the thresholds
+    std::string modelName;
+    // The playback loudness, in dB SPL, of a full-scale sine wave (from the model's calibration)
+    float fullScaleDbSpl = 0.0f;
+    // Absolute threshold of hearing, in dB SPL, for each FFT bin (size fftSize/2 + 1). The
+    // thresholds each frame was measured against may be higher (see FramePerceptualError)
     FloatArray thresholdDbSpl;
     std::vector<FramePerceptualError> frames;
     // rMSE, in decibels, of every frame's rmseDb across the whole comparison
     float overallRmseDb = 0.0f;
   };
 
+  // The frequency grid a comparison's psychoacoustic model must report thresholds on: the bins
+  // of the analysis FFT
+  Psychoacoustics::FrequencyGrid getComparisonFrequencyGrid(uint32_t sampleRate, const PerceptualComparisonOptions& options);
+
+  // Create a psychoacoustic model suited to a comparison (on its frequency grid)
+  // @param type Which model to create
+  // @param calibration Converts the audio's sample values to physical loudness
+  // @param sampleRate Sample rate of the audio to compare
+  // @param options The comparison's options
+  std::unique_ptr<Psychoacoustics::IPsychoacousticModel> createComparisonModel(
+    Psychoacoustics::PsychoacousticModelType type,
+    const Psychoacoustics::LoudnessCalibration& calibration,
+    uint32_t sampleRate,
+    const PerceptualComparisonOptions& options);
+
   // Compare a lossless target WAV file against a lossy encoded WAV file, computing the
-  // FFT-based perceptual error (in decibels, above the absolute threshold of hearing) for
+  // FFT-based perceptual error (in decibels, above the model's perceptual thresholds) for
   // successive overlapped analysis frames.
   //
   // Both files must be uncompressed PCM with the same sample rate and channel count. If the
@@ -74,22 +104,30 @@ namespace Evaluation {
   //
   // @param targetFilename Lossless (reference) WAV file
   // @param encodedFilename Lossy (encoded) WAV file to evaluate against the target
-  // @param options Analysis frame size / overlap / calibration settings
+  // @param options Analysis frame size / overlap settings
+  // @param modelType Which psychoacoustic model supplies the thresholds
+  // @param calibration Converts the files' sample values to physical loudness
   // @param result Populated with per-frame and overall perceptual error results
   // @return true on success, false if the files couldn't be read or are incompatible
   bool perceptuallyCompareWavFiles(
     const std::string& losslessSourceFilename,
     const std::string& lossyEncodedFilename,
     const PerceptualComparisonOptions& options,
+    Psychoacoustics::PsychoacousticModelType modelType,
+    const Psychoacoustics::LoudnessCalibration& calibration,
     PerceptualComparisonResult& result);
 
   // Compare lossless source audio against lossy encoded audio already in memory. This is the
   // core of perceptuallyCompareWavFiles, usable without writing either signal to disk.
-  // @param sourceChannels Lossless (reference) samples per channel, in the signed 16-bit range
-  //   (+/-32768), as readWavFile produces
+  // The thresholds come from the model, which analyzes the source audio (the signal that does
+  // the masking), and the model's calibration converts all amplitudes to dB SPL.
+  // @param sourceChannels Lossless (reference) samples per channel (1 or 2 channels), in the
+  //   model calibration's amplitude units (+/-32768 for readWavFile's signed 16-bit range)
   // @param encodedChannels Lossy (encoded) samples per channel, same range and channel count
   // @param sampleRate Sample rate in Hz shared by both signals
-  // @param options Analysis frame size / overlap / calibration settings
+  // @param options Analysis frame size / overlap settings
+  // @param model A model that hasn't been given any input yet, with this sample rate and the
+  //   comparison's frequency grid (see createComparisonModel)
   // @param result Populated with per-frame and overall perceptual error results
   // @return true on success, false if the options or inputs are invalid or incompatible
   bool perceptuallyCompareAudio(
@@ -97,7 +135,34 @@ namespace Evaluation {
     const std::vector<FloatArray>& encodedChannels,
     uint32_t sampleRate,
     const PerceptualComparisonOptions& options,
+    Psychoacoustics::IPsychoacousticModel& model,
     PerceptualComparisonResult& result);
+
+  // Find the delay of the encoded audio relative to the source, by cross-correlating a stretch
+  // of the channels' sum (about 3 seconds from a third of the way in)
+  // @param maxDelaySamples Largest delay, either way, to search
+  // @param outDelaySamples Encoded sample i + delay lines up with source sample i
+  // @param outIsInverted Whether the encoded audio is polarity inverted
+  // @return false if the audio is too short or silent to align
+  bool findEncodedDelay(
+    const std::vector<FloatArray>& sourceChannels,
+    const std::vector<FloatArray>& encodedChannels,
+    int maxDelaySamples,
+    int& outDelaySamples,
+    bool& outIsInverted);
+
+  // Summary statistics of a comparison's per-frame errors
+  struct ComparisonSummary {
+    // RMS of all frames' errors, which weights bad frames more than a plain average
+    float overallRmseDb = 0.0f;
+    float medianDb = 0.0f;
+    float percentile95Db = 0.0f;
+    float worstDb = 0.0f;
+    // The worst frame, and the time it starts
+    int worstFrameIndex = 0;
+    double worstFrameSeconds = 0.0;
+  };
+  ComparisonSummary summarizeComparison(const PerceptualComparisonResult& result);
 
   // Log a short summary of a comparison: the overall score, plus the median, 95th percentile
   // and worst analysis frames (with time), so problem areas are easy to find.
@@ -109,4 +174,9 @@ namespace Evaluation {
   // spectrum/error arrays will be written out empty.
   // @return true on success, false if the file couldn't be written
   bool writeComparisonResultJson(const PerceptualComparisonResult& result, const std::string& filename);
+
+  // Write a compact JSON summary of a comparison, for scripts: the summary statistics, settings,
+  // and every frame's error (but no per-bin data)
+  // @return true on success, false if the file couldn't be written
+  bool writeComparisonSummaryJson(const PerceptualComparisonResult& result, const std::string& filename);
 }

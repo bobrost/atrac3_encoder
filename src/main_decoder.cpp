@@ -26,7 +26,10 @@ bool isLP2WavFile(const WavFileInfo& wavInfo) {
     wavInfo.audioDataFormat == Atrac3::kWavFormatAtrac3 &&
     wavInfo.bitsPerSample == 0 &&
     wavInfo.blockAlign == Atrac3::kLP2BytesPerStereoBlock &&
-    wavInfo.bytesPerSecond == Atrac3::kLP2BytesPerSecond &&
+    // The exact rate is 16537.5 bytes per second (384 bytes per 1024 samples at 44.1 kHz), which
+    // encoders round either way
+    (wavInfo.bytesPerSecond == Atrac3::kLP2BytesPerSecond ||
+      wavInfo.bytesPerSecond == Atrac3::kLP2BytesPerSecond + 1) &&
     wavInfo.numChannels == 2);
 }
 

@@ -13,12 +13,20 @@
 #include "atrac/AtracRender.h"
 #include "atrac/Lp2Decoding.h"
 #include "evaluation/Evaluation.h"
+#include <stdexcept>
+#include <string>
 
-namespace Encoder2 {
+namespace Encoder {
 
   constexpr const char* kLogCategory = "Encoder";
+  constexpr int kSampleRate = 44100;
+  // Input samples are in signed 16-bit units
+  constexpr float kFullScaleSampleAmplitude = 32768.0f;
+  // Each frame starts this many input samples after the previous one, and spans twice as many
+  constexpr int64_t kFrameStepSamples = Atrac3::kNumOutputSamplesPerSoundUnit;
 
   bool EncoderMain::parseCommandLineOptions(EncoderOptions& options, int argn, char** argv) {
+    std::string fullScaleDbSpl, modelName, measurementModelName;
     CommandLineOptionsParser optionsParser;
     optionsParser.add({"-i","--input"}, options.inputFilename, "Select the input filename (a .wav file in uncompressed PCM format)");
     optionsParser.add({"-o","--output"}, options.outputFilename,
@@ -31,6 +39,13 @@ namespace Encoder2 {
       "(viewable with tools/wav_compare_viewer.html)");
     optionsParser.add({"--constant-bits"}, [&](){options.useBitAllocation = false;},
       "Use the same quantization table for every spectral block, instead of perceptual bit allocation");
+    optionsParser.add({"--model"}, modelName,
+      "Perceptual thresholds for bit allocation: 'masking' (default; the absolute threshold of "
+      "hearing plus masking by the signal) or 'ath' (the absolute threshold of hearing only)");
+    optionsParser.add({"--measure-model"}, measurementModelName,
+      "Perceptual thresholds for measuring the result: 'masking' (default) or 'ath'");
+    optionsParser.add({"--full-scale-db-spl"}, fullScaleDbSpl,
+      "Assumed playback loudness, in dB SPL, of a full-scale sine wave (default 96)");
     optionsParser.add({"-q","--quiet"}, [&](){options.logLevel = LogLevel::None;}, "No logging");
     optionsParser.add({"--info"}, [&](){options.logLevel = LogLevel::Info;}, "Info level logging (default)");
     optionsParser.add({"-v","--verbose"}, [&](){options.logLevel = LogLevel::Verbose;}, "Verbose logging");
@@ -41,9 +56,33 @@ namespace Encoder2 {
       optionsParser.printHelp();
       return false;
     }
+    if (!fullScaleDbSpl.empty()) {
+      try {
+        options.fullScaleDbSpl = std::stof(fullScaleDbSpl);
+      } catch (const std::exception&) {
+        LogError(kLogCategory, "Invalid --full-scale-db-spl value: %s", fullScaleDbSpl.c_str());
+        return false;
+      }
+    }
+    if (!modelName.empty() && !Psychoacoustics::parseModelTypeName(modelName, options.psychoacousticModel)) {
+      LogError(kLogCategory, "Unknown --model: %s (expected 'masking' or 'ath')", modelName.c_str());
+      return false;
+    }
+    if (!measurementModelName.empty() &&
+        !Psychoacoustics::parseModelTypeName(measurementModelName, options.measurementModel)) {
+      LogError(kLogCategory, "Unknown --measure-model: %s (expected 'masking' or 'ath')", measurementModelName.c_str());
+      return false;
+    }
     return true;
   }
 
+
+  Psychoacoustics::LoudnessCalibration EncoderMain::getLoudnessCalibration() const {
+    Psychoacoustics::LoudnessCalibration calibration;
+    calibration.fullScaleDbSpl = _options.fullScaleDbSpl;
+    calibration.fullScaleAmplitude = kFullScaleSampleAmplitude;
+    return calibration;
+  }
 
   bool EncoderMain::run(int argn, char** argv) {
     _options.inputFilename = "data_local/bjork_play_dead_pcm.wav";
@@ -65,10 +104,20 @@ namespace Encoder2 {
     Atrac3::Atrac3Constants constants;
     EncodingAlgorithms::EncodingConstants encodingConstants(constants);
 
-    _leftChannel.init(&constants, &encodingConstants, &_options);
-    _rightChannel.init(&constants, &encodingConstants, &_options);
-    LogInfo(kLogCategory, "Spectral bit allocation: %s",
-      _options.useBitAllocation ? "perceptual" : "constant table");
+    // The encoder's spectrum is calibrated like its input samples: a sine of amplitude A (in
+    // signed 16-bit units) produces a spectrum peak of about A, so one calibration converts both
+    _arrayPool = ArrayPool::create();
+    _psychoacousticModel = Psychoacoustics::createPsychoacousticModel(
+      _options.psychoacousticModel, _arrayPool, getLoudnessCalibration(), kSampleRate,
+      Psychoacoustics::FrequencyGrid::atrac3Spectrum(kSampleRate));
+    _leftChannel.init(&constants, &encodingConstants, &_options, _psychoacousticModel.get(), 0);
+    _rightChannel.init(&constants, &encodingConstants, &_options, _psychoacousticModel.get(), 1);
+    if (!_options.useBitAllocation) {
+      LogInfo(kLogCategory, "Spectral bit allocation: constant table");
+    } else {
+      LogInfo(kLogCategory, "Spectral bit allocation: perceptual, against the %s model (full scale = %0.1f dB SPL)",
+        _psychoacousticModel->getName(), _options.fullScaleDbSpl);
+    }
     // TODO: handle streaming, stdin, FLAC, javascript hooks, sample rate conversion, mono/stereo, etc.
 
     // Get the input audio data (TODO: don't read the whole file at once)
@@ -140,9 +189,11 @@ namespace Encoder2 {
 
     Evaluation::PerceptualComparisonOptions comparisonOptions;
     comparisonOptions.storePerBinSpectrums = !_options.measureJsonFilename.empty();
+    auto model = Evaluation::createComparisonModel(
+      _options.measurementModel, getLoudnessCalibration(), kSampleRate, comparisonOptions);
     Evaluation::PerceptualComparisonResult result;
     Stopwatch stopwatch;
-    if (!Evaluation::perceptuallyCompareAudio(source.samples, decoded, 44100, comparisonOptions, result)) {
+    if (!Evaluation::perceptuallyCompareAudio(source.samples, decoded, kSampleRate, comparisonOptions, *model, result)) {
       LogError(kLogCategory, "Unable to measure the encoded audio");
       return false;
     }
@@ -162,6 +213,12 @@ namespace Encoder2 {
   bool EncoderMain::onAudioData(const float* left, const float* right, size_t chunkSize, bool isEndOfStream) {
 
     // TODO: this is a good place for sample rate and mono/stereo/midside conversion (LP4)
+
+    // Analyze the incoming audio for perceptual thresholds
+    _psychoacousticModel->processStereoInput(left, right, chunkSize);
+    if (isEndOfStream) {
+      _psychoacousticModel->processStreamEnd();
+    }
 
     // Append incoming audio to the QMF streams for each channel
     _leftChannel.appendInputSamples(left,  chunkSize);
@@ -189,10 +246,15 @@ namespace Encoder2 {
   void EncoderMain::EncodingChannel::init(
       const Atrac3::Atrac3Constants* c,
       const EncodingAlgorithms::EncodingConstants* ec,
-      const EncoderOptions* o) {
+      const EncoderOptions* o,
+      Psychoacoustics::IPsychoacousticModel* model,
+      int index) {
     constants = c;
     encodingConstants = ec;
     options = o;
+    psychoacousticModel = model;
+    channelIndex = index;
+    frameIndex = 0;
     qmf.init(constants->qmfHalfCoefficients, Atrac3::kQmfEncodingScale);
   }
 
@@ -204,10 +266,14 @@ namespace Encoder2 {
       qmfSubbands[2], qmfSubbands[3]);
   }
 
+  bool EncoderMain::EncodingChannel::isModelReadyForNextFrame() const {
+    return psychoacousticModel->isReadyThrough(frameIndex * kFrameStepSamples + 2 * kFrameStepSamples);
+  }
+
   bool EncoderMain::EncodingChannel::processAvailableData() {
-    // As long as the subbands have at least 512 samples each, process a frame,
-    // then remove the 256 sample overlap step for the next frame
-    while (qmfSubbands[0].size() >= Atrac3::kNumSamplesPerSubband) {
+    // As long as the subbands have at least 512 samples each (and the frame's masking
+    // thresholds are ready), process a frame, then remove the 256 sample overlap step for the next frame
+    while (qmfSubbands[0].size() >= Atrac3::kNumSamplesPerSubband && isModelReadyForNextFrame()) {
       // Process one frame, since there's enough data available
       if (!processSingleFrame()) {
         LogError(kLogCategory, "Error processing frame");
@@ -271,8 +337,15 @@ namespace Encoder2 {
     }
     // TODO: (if option enabled) calculate gain compensation curves, multiple attempts, then update each attempt
     // TODO: (if option enabled) calculate tonal groups, multiple attempts, then update each attempt
+    // Get the perceptual thresholds for this frame's span of input, in spectrum units
+    const int64_t frameStartSample = frameIndex * kFrameStepSamples;
+    FloatArrayPtr thresholds = psychoacousticModel->getThresholdsDbSpl(
+      channelIndex, frameStartSample, frameStartSample + 2 * kFrameStepSamples);
+    psychoacousticModel->getCalibration().dbSplToAmplitudes(
+      thresholds->data(), thresholds->data(), static_cast<int>(thresholds->size()));
+
     // Encode the spectrum
-    if (!attempt.encodeSpectrumToFrame(*constants, *encodingConstants, options->useBitAllocation)) {
+    if (!attempt.encodeSpectrumToFrame(*constants, *encodingConstants, *thresholds, options->useBitAllocation)) {
       LogError(kLogCategory, "Unable to encode spectrum");
       return false;
     }
@@ -285,6 +358,10 @@ namespace Encoder2 {
     //if (!verifyValidSoundUnit(attempt.outputBytes)) return false;
     // TODO: calculate the encoding accuracy score
     outputBlocks.push_back(attempt.outputBytes);
+
+    // The next frame starts one step later, so earlier hops are no longer needed
+    frameIndex++;
+    psychoacousticModel->discardBefore(channelIndex, frameIndex * kFrameStepSamples);
     return true;
   }
 
@@ -413,6 +490,7 @@ namespace Encoder2 {
   bool EncoderMain::EncodingAttempt::encodeSpectrumToFrame(
       const Atrac3::Atrac3Constants& constants,
       const EncodingAlgorithms::EncodingConstants& ec,
+      const FloatArray& thresholds,
       bool useBitAllocation) {
 
     const int frameMaxSizeBits = maxBlockSizeBytes * 8;
@@ -430,7 +508,7 @@ namespace Encoder2 {
       }
       constexpr int kMinimalSpectralArrayBits = 6 + 3;
       const int availableBits = frameMaxSizeBits - (minimalFrameBits - kMinimalSpectralArrayBits);
-      return EncodingAlgorithms::allocateSpectralBits(constants, ec, spectrumData, availableBits, sba);
+      return EncodingAlgorithms::allocateSpectralBits(constants, ec, spectrumData, thresholds, availableBits, sba);
     }
 
     // Encode a basic VLC encoding

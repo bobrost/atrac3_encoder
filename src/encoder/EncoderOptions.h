@@ -3,6 +3,7 @@
 #include <string>
 #include "../util/Logging.h"
 #include "../util/CommandLineOptionsParser.h"
+#include "psychoacoustics/PsychoacousticModel.h"
 
 namespace Atrac3Encoding {
 
@@ -31,6 +32,16 @@ namespace Atrac3Encoding {
     // Whether to choose each spectral block's quantization table with perceptual bit allocation
     // (true), or use the original constant table for every block, trimming high blocks to fit (false)
     bool useBitAllocation = true;
+    // The perceptual thresholds the bit allocation measures error against
+    Psychoacoustics::PsychoacousticModelType psychoacousticModel =
+      Psychoacoustics::PsychoacousticModelType::DynamicMasking;
+    // The perceptual thresholds used when measuring the result (see measure). Kept separate from
+    // psychoacousticModel, so encodings made with different models get scored the same way
+    Psychoacoustics::PsychoacousticModelType measurementModel =
+      Psychoacoustics::PsychoacousticModelType::DynamicMasking;
+    // The assumed playback loudness, in dB SPL, of a full-scale sine wave. This places the
+    // input's amplitudes on the physical scale used by the hearing and masking thresholds
+    float fullScaleDbSpl = 96.0f;
     // Decode the encoded result in memory and report its perceptual error against the input
     bool measure = false;
     // If set, also write the full per-frame measurement data as JSON to this file (implies measure)

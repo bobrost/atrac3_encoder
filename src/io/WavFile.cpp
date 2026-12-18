@@ -56,9 +56,14 @@ namespace WavFileInternal {
     // Verify the total reported file size (note that 2 interpretations are common)
     // Note that although the spec says the header's reported file size should be just the
     // RIFF portion (actual file size - 8), it's also common to report the total file size.
+    // A reported size larger than the file means the file was cut short (some tools that copy
+    // audio off devices do this); the audio data chunk is trimmed to what's present when read.
     size_t riffFileSize = static_cast<size_t>(IO::readUInt32(result.endian, data+4));
-    if (riffFileSize != totalFileSize && riffFileSize+8 != totalFileSize) {
-      return 0; // Error: Invalid reported file size. Partial file?
+    if (riffFileSize + 8 > totalFileSize) {
+      LogWarning(kLogCategory, "WAV file is %d bytes shorter than its header reports, reading what's present",
+        (int)(riffFileSize + 8 - totalFileSize));
+    } else if (riffFileSize != totalFileSize && riffFileSize+8 != totalFileSize) {
+      return 0; // Error: Invalid reported file size
     }
 
     // Verify it's a WAV file
@@ -100,6 +105,13 @@ namespace WavFileInternal {
     // Read the payload size
     result.payloadSize = static_cast<size_t>(IO::readUInt32(endian, data, 4));
     result.totalChunkSize = result.payloadSize + kChunkHeaderSize;
+    if (result.totalChunkSize > remainingFileSize && result.type == kChunkTypeData && remainingFileSize >= kChunkHeaderSize) {
+      // A cut-short file: keep the audio data that's present
+      LogWarning(kLogCategory, "WAV audio data is truncated (has %d bytes, header reports %d)",
+        (int)(remainingFileSize - kChunkHeaderSize), (int)result.payloadSize);
+      result.payloadSize = remainingFileSize - kChunkHeaderSize;
+      result.totalChunkSize = remainingFileSize;
+    }
     if (result.totalChunkSize > remainingFileSize) {
       LogError(kLogCategory, "Not enough remaining file size for chunk payload (has %d, need %d)", (int)remainingFileSize, (int)result.totalChunkSize);
       return 0; // Error: Not enough data in the file for the chunk payload
@@ -393,6 +405,11 @@ bool readWavFile(const std::string& filename, WavFileInfo& resultInfo, std::vect
   if (!WavFileInternal::findAudioDataChunkPayload(file, riff.endian, audioDataPayloadSize)) {
     LogError(kLogCategory, "Unable to locate WAV audio data");
     return false;
+  }
+  // Only whole blocks (one sample frame of every channel, or one compressed block) are usable,
+  // which matters when a truncated file ends partway through one
+  if (resultInfo.blockAlign > 0) {
+    audioDataPayloadSize -= audioDataPayloadSize % resultInfo.blockAlign;
   }
   resultInfo.audioDataOffset = file.getReadOffset();
   resultInfo.audioDataSize = audioDataPayloadSize;

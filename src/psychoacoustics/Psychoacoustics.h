@@ -7,6 +7,36 @@
 
 namespace Psychoacoustics {
 
+  // Maps digital amplitudes to physical loudness. Amplitudes here are linear values in the input
+  // sample units (for 16-bit audio, +/-32768 is full scale): time-domain samples, and spectrum
+  // magnitudes calibrated so a sine of amplitude A reads A. dBFS is the logarithmic level
+  // relative to full scale (0 dBFS = a full-scale sine), and dB SPL is the physical loudness
+  // that level plays back at (dB SPL = dBFS + fullScaleDbSpl).
+  struct LoudnessCalibration {
+    // The playback loudness, in dB SPL, of a full-scale sine wave
+    float fullScaleDbSpl = 96.0f;
+    // The amplitude that represents full scale (32768 for signed 16-bit sample units)
+    float fullScaleAmplitude = 32768.0f;
+    // Amplitudes below this fraction of full scale (-120 dBFS) are treated as this level, so
+    // silence doesn't produce -infinity dB
+    static constexpr float kMinFullScaleFraction = 1e-6f;
+
+    // Linear amplitude to dBFS (floored at -120 dBFS)
+    float amplitudeToDbFS(float amplitude) const;
+    // dBFS to linear amplitude
+    float dbFSToAmplitude(float dbFS) const;
+    // Linear amplitude to dB SPL (floored at -120 dBFS)
+    float amplitudeToDbSpl(float amplitude) const;
+    // dB SPL to linear amplitude
+    float dbSplToAmplitude(float dbSpl) const;
+    // Intensity (squared amplitude) to dB SPL (floored at -120 dBFS)
+    float intensityToDbSpl(float intensity) const;
+    // dB SPL to intensity (squared amplitude)
+    float dbSplToIntensity(float dbSpl) const;
+    // Array form of dbSplToAmplitude (input and output may be the same array)
+    void dbSplToAmplitudes(const float* dbSpl, float* outAmplitudes, int numValues) const;
+  };
+
   // Given the loudness of an error/noise signal at one frequency (e.g. the magnitude of the
   // complex difference between a lossless source spectrum and a lossy encoded spectrum, already
   // converted to dB SPL), calculate how far above the threshold of hearing it is. This is NOT the
@@ -58,6 +88,18 @@ namespace Psychoacoustics {
   // @param frequencyHz Frequency in Hz
   // @return Threshold of hearing, in dB SPL
   float getAbsoluteThresholdOfHearingDbSpl(float frequencyHz);
+
+  // Convert a frequency to the Bark critical-band scale (Zwicker & Terhardt approximation).
+  // One Bark is roughly the width of one critical band of human hearing: about 100 Hz wide
+  // below 500 Hz, and about 20% of the center frequency above that. 0-20 kHz spans about 25 Bark.
+  // @param frequencyHz Frequency in Hz
+  // @return Critical-band rate in Bark
+  float hzToBark(float frequencyHz);
+
+  // Inverse of hzToBark (found numerically, accurate to well under 0.1 Hz)
+  // @param bark Critical-band rate in Bark
+  // @return Frequency in Hz, from 0 to 100 kHz
+  float barkToHz(float bark);
 
   // Build a lookup table giving the center frequency, in Hz, represented by each bin of a
   // real-signal FFT of the given size.

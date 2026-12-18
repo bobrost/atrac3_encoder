@@ -1,13 +1,13 @@
 #include "EncodingAlgorithms.h"
 #include "CodingTable.h"
-#include "evaluation/Psychoacoustics.h"
+#include "util/MathUtil.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
 
 namespace EncodingAlgorithms {
 
-  EncodingConstants::EncodingConstants(const Atrac3::Atrac3Constants& constants, float referenceSplDb)
+  EncodingConstants::EncodingConstants(const Atrac3::Atrac3Constants& constants)
     : vlcIndirection(VlcTable1IndirectCoding(constants.huffmanTables[1], constants.vlcTable1Mantissas)) {
     const auto& h = constants.huffmanTables;
     vlcTables = {
@@ -20,17 +20,6 @@ namespace EncodingAlgorithms {
       {nb[0], mq[0]}, {nb[1], mq[1]}, {nb[2], mq[2]}, {nb[3], mq[3]},
       {nb[4], mq[4]}, {nb[5], mq[5]}, {nb[6], mq[6]}, {nb[7], mq[7]},
     };
-
-    // Spectrum index k covers the frequency band centered at (k + 0.5) * (22050 / 1024) Hz
-    constexpr float kFullScaleSpectrumAmplitude = 32768.0f;
-    constexpr float kNyquistHz = 22050.0f;
-    const int numFrequencies = Atrac3::kNumFrequenciesInSpectrum;
-    spectrumHearingThresholds.resize(numFrequencies);
-    for (int k = 0; k < numFrequencies; ++k) {
-      float hz = (static_cast<float>(k) + 0.5f) * kNyquistHz / static_cast<float>(numFrequencies);
-      float thresholdDbFS = Psychoacoustics::getAbsoluteThresholdOfHearingDbSpl(hz) - referenceSplDb;
-      spectrumHearingThresholds[k] = kFullScaleSpectrumAmplitude * std::pow(10.0f, thresholdDbFS / 20.0f);
-    }
   }
 
 
@@ -157,7 +146,7 @@ namespace EncodingAlgorithms {
       const float error = std::fabs(spectrum[k] - decoded);
       const float threshold = hearingThresholds[k];
       if (error > threshold) {
-        const float dbAboveThreshold = 20.0f * std::log10(error / threshold);
+        const float dbAboveThreshold = gainToDecibels(error / threshold);
         cost += dbAboveThreshold * dbAboveThreshold;
       }
     }
@@ -280,6 +269,7 @@ namespace EncodingAlgorithms {
       const Atrac3::Atrac3Constants& atracConstants,
       const EncodingConstants& constants,
       const float* spectrum,
+      const FloatArray& thresholds,
       int availableBits,
       EncoderFrame::SpectralBlocksArray& result) {
     // Every block's table selector is always written, so reserve those bits up front
@@ -287,7 +277,6 @@ namespace EncodingAlgorithms {
     if (budgetBits < 0) {
       return false;
     }
-    const FloatArray& thresholds = constants.spectrumHearingThresholds;
     const std::vector<Mantissa> noMantissas;
     std::vector<Mantissa> mantissas;
 

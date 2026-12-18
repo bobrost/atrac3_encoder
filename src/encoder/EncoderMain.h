@@ -4,6 +4,7 @@
 #include "../util/CommandLineOptionsParser.h"
 #include "EncoderOptions.h"
 #include "EncodingAlgorithms.h"
+#include "psychoacoustics/PsychoacousticModel.h"
 #include "io/WavFile.h"
 // #include "io/AudioSource.h"
 #include "util/Logging.h"
@@ -11,8 +12,10 @@
 #include "dsp/QMF.h"
 #include "dsp/DCT.h"
 #include <array>
+#include <cstdint>
+#include <memory>
 
-namespace Encoder2 {
+namespace Encoder {
 
   using EncoderOptions = Atrac3Encoding::EncoderOptions;
 
@@ -26,6 +29,8 @@ namespace Encoder2 {
     bool run(int argn, char** argv);
   private:
     static bool parseCommandLineOptions(EncoderOptions& options, int argn, char** argv);
+    // Maps the input samples (and the encoder's spectrum) to physical loudness
+    Psychoacoustics::LoudnessCalibration getLoudnessCalibration() const;
 
     struct EncodingAttempt {
       // The previous encoding frame that this one overlaps with
@@ -50,9 +55,11 @@ namespace Encoder2 {
       // the encoding window
       bool initWindowedSubbands(const Atrac3::Atrac3Constants& constants, const std::array<FloatArray,Atrac3::kNumSubbands>& source);
       bool initSpectrumFromSubbands();
+      // @param thresholds Per-frequency perceptual thresholds in spectrum units, for bit allocation
       // @param useBitAllocation Use perceptual bit allocation (true), or the original constant table (false)
       bool encodeSpectrumToFrame(const Atrac3::Atrac3Constants& constants,
-        const EncodingAlgorithms::EncodingConstants& encodingConstants, bool useBitAllocation);
+        const EncodingAlgorithms::EncodingConstants& encodingConstants,
+        const FloatArray& thresholds, bool useBitAllocation);
       bool encodeSoundUnitToBytes(const Atrac3::Atrac3Constants& constants);
     };
 
@@ -60,6 +67,12 @@ namespace Encoder2 {
       const Atrac3::Atrac3Constants* constants = nullptr;
       const EncodingAlgorithms::EncodingConstants* encodingConstants = nullptr;
       const EncoderOptions* options = nullptr;
+      // Perceptual thresholds for the bit allocation, shared by both channels
+      Psychoacoustics::IPsychoacousticModel* psychoacousticModel = nullptr;
+      // This channel's index in the psychoacoustic model (0 = left, 1 = right)
+      int channelIndex = 0;
+      // Number of frames encoded so far. Frame f covers input samples [f * 1024, f * 1024 + 2048)
+      int64_t frameIndex = 0;
 
       // Encoded output sound units that aren't necessarily 192 bytes each
       std::vector<ByteArray> outputBlocks;
@@ -80,7 +93,11 @@ namespace Encoder2 {
       void init(
         const Atrac3::Atrac3Constants* constants,
         const EncodingAlgorithms::EncodingConstants* encodingConstants,
-        const EncoderOptions* options);
+        const EncoderOptions* options,
+        Psychoacoustics::IPsychoacousticModel* psychoacousticModel,
+        int channelIndex);
+      // Whether the psychoacoustic model has the thresholds for the next frame
+      bool isModelReadyForNextFrame() const;
       // @return Num QMF output samples generated per channel
       int appendInputSamples(const float* sourceSamples, size_t numSamples);
       // @return Whether continued with no error
@@ -109,6 +126,8 @@ namespace Encoder2 {
     bool writeOutputWavFile(const std::string& filename, const ByteArray& wavAudioDataPayload) const;
 
     EncoderOptions _options;
+    std::shared_ptr<ArrayPool> _arrayPool;
+    std::unique_ptr<Psychoacoustics::IPsychoacousticModel> _psychoacousticModel;
     EncodingChannel _leftChannel, _rightChannel;
   };
 

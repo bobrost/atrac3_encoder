@@ -2,7 +2,7 @@
 #include <algorithm>
 #include <cstdio>
 #include "Evaluation.h"
-#include "Psychoacoustics.h"
+#include "psychoacoustics/Psychoacoustics.h"
 #include "io/WavFile.h"
 #include "dsp/FFT.h"
 #include "util/Logging.h"
@@ -25,16 +25,13 @@ namespace Evaluation {
 
   namespace {
     constexpr const char* kLogCategory = "Evaluation";
-    // Full-scale amplitude of a 16-bit PCM sample, used as the 0 dBFS reference
-    constexpr float kFullScale16BitSampleAmplitude = 32768.0f;
-    // Floor applied to amplitude fractions before taking a log, expressed as a fraction of full
-    // scale (1e-6 of full scale is -120 dBFS), so a silent bin doesn't produce -infinity dB
-    constexpr float kMinFullScaleAmplitudeFraction = 1e-6f;
     // Floor applied to a linear-domain magnitude difference before taking a log, so two nearly
     // (or exactly) identical magnitudes don't produce -infinity dB
     constexpr float kMinLinearMagnitudeDifference = 1e-6f;
+    // Number of source samples per channel given to the psychoacoustic model at a time
+    constexpr size_t kModelInputChunkSamples = 4096;
 
-
+    using Psychoacoustics::LoudnessCalibration;
 
     // Periodic Hann window (sums to fftSize/2 gain for a coherent tone, used to normalize FFT bins
     // back to their approximate input amplitude)
@@ -64,37 +61,21 @@ namespace Evaluation {
       FFT::forwardFFT(outRealSampleAmplitude.data(), outImagSampleAmplitude.data(), fftSize);
     }
 
-    // Convert one complex FFT bin (in raw, windowed digital-sample-amplitude units, i.e. the
-    // output of computeWindowedFftBins) into that bin's magnitude, expressed as a physical
-    // loudness in dB SPL. Used for both the source and encoded spectrums; see
-    // dbSplMagnitudeDifferenceToDbSpl below for how their magnitudes are then compared.
-    // @param realSampleAmplitude Real component of the FFT bin, digital-sample-amplitude units
-    // @param imagSampleAmplitude Imaginary component of the FFT bin, digital-sample-amplitude units
-    // @param windowGain Normalization factor (sum of window coefficients / 2) for a coherent tone
-    // @param referenceSplDb The assumed dB SPL loudness of a 0 dBFS (full-scale) signal, used to
-    //   convert the FFT's digital-full-scale amplitude into physical dB SPL units
-    // @return The bin's loudness in dB SPL
-    float fftBinToDbSpl(float realSampleAmplitude, float imagSampleAmplitude, float windowGain, float referenceSplDb) {
-      float magnitudeSampleAmplitude = calculateMagnitude(realSampleAmplitude, imagSampleAmplitude) / windowGain;
-      float fullScaleAmplitudeFraction = std::max(
-        magnitudeSampleAmplitude / kFullScale16BitSampleAmplitude, kMinFullScaleAmplitudeFraction);
-      return gainToDecibels(fullScaleAmplitudeFraction) + referenceSplDb;
-    }
-
-    // Array form of fftBinToDbSpl: converts an entire complex FFT spectrum (as produced by
-    // computeWindowedFftBins) to dB SPL, one bin at a time.
+    // Convert an entire complex FFT spectrum (as produced by computeWindowedFftBins) to the
+    // loudness of each bin in dB SPL. Used for both the source and encoded spectrums.
     // @param realSampleAmplitude Real components of the FFT bins, digital-sample-amplitude units
     // @param imagSampleAmplitude Imaginary components of the FFT bins, digital-sample-amplitude units
     // @param numBins Number of bins to convert (starting at index 0 of the input arrays)
     // @param windowGain Normalization factor (sum of window coefficients / 2) for a coherent tone
-    // @param referenceSplDb The assumed dB SPL loudness of a 0 dBFS (full-scale) signal
+    // @param calibration Converts the normalized amplitudes to dB SPL
     // @param outDbSpl Result buffer of size numBins, loudness in dB SPL per bin
     void fftSpectrumToDbSpl(
         const FloatArray& realSampleAmplitude, const FloatArray& imagSampleAmplitude, int numBins,
-        float windowGain, float referenceSplDb, FloatArray& outDbSpl) {
+        float windowGain, const LoudnessCalibration& calibration, FloatArray& outDbSpl) {
       outDbSpl.resize(numBins);
       for (int i = 0; i < numBins; ++i) {
-        outDbSpl[i] = fftBinToDbSpl(realSampleAmplitude[i], imagSampleAmplitude[i], windowGain, referenceSplDb);
+        float magnitude = calculateMagnitude(realSampleAmplitude[i], imagSampleAmplitude[i]) / windowGain;
+        outDbSpl[i] = calibration.amplitudeToDbSpl(magnitude);
       }
     }
 
@@ -113,11 +94,11 @@ namespace Evaluation {
     // @param encodedMagnitudeDbSpl Loudness of the encoded signal at this frequency, in dB SPL
     // @return Loudness, in dB SPL, of the magnitude difference between the two
     float dbSplMagnitudeDifferenceToDbSpl(float sourceMagnitudeDbSpl, float encodedMagnitudeDbSpl) {
-      float sourceLinearMagnitude = std::pow(10.0f, sourceMagnitudeDbSpl / 20.0f);
-      float encodedLinearMagnitude = std::pow(10.0f, encodedMagnitudeDbSpl / 20.0f);
+      float sourceLinearMagnitude = decibelsToGain(sourceMagnitudeDbSpl);
+      float encodedLinearMagnitude = decibelsToGain(encodedMagnitudeDbSpl);
       float linearMagnitudeDifference = std::max(
         std::fabs(sourceLinearMagnitude - encodedLinearMagnitude), kMinLinearMagnitudeDifference);
-      return 20.0f * std::log10(linearMagnitudeDifference);
+      return gainToDecibels(linearMagnitudeDifference);
     }
 
     // Array form of dbSplMagnitudeDifferenceToDbSpl: converts two entire dB SPL spectrums (as
@@ -135,61 +116,39 @@ namespace Evaluation {
       }
     }
 
-    // @param amplitude A value nominally 0-1, already converted to the normalized range
-    // @return A value in decibels, generally negative (quiet is closer to -120, loud is closer to 0)
-    inline float amplitudeToDbFS(float amplitude) {
-      // Floor applied to amplitude fractions before taking a log, expressed as a fraction of full
-      // scale (1e-6 of full scale is -120 dBFS), so a silent bin doesn't produce -infinity dB
-      constexpr float kMinFullScaleAmplitudeFraction = 1e-6f;
-      amplitude = std::max(amplitude, kMinFullScaleAmplitudeFraction);
-      return 20.0f * std::log10(std::abs(amplitude));
-    }
-
-
-    // Get the audible error in dB
-    // Assumes the incoming signal is in normalized range (0-1 magnitude)
+    // Get the audible error in dB for one FFT bin: how far the loudness of the magnitude
+    // difference between the source and encoded bins exceeds the threshold
+    // @param source*, encoded* Complex FFT bin values, normalized to amplitude units (a sine of
+    //   amplitude A reads A)
+    // @param thresholdDbSpl The perceptual threshold at this bin, in dB SPL
+    // @param calibration Converts the amplitudes to dB SPL
     float computeFftBinErrorDb(
       const float sourceReal, const float sourceImag,
       const float encodedReal, const float encodedImag,
-      const float thresholdDbSpl, const float fullScaleDbSpl, bool shouldLog) {
+      const float thresholdDbSpl, const LoudnessCalibration& calibration, bool shouldLog) {
 
-      // get magnitude of the complex error vector
-      //const float errMagnitude = calculateMagnitude(encodedReal - sourceReal, encodedImag - sourceImag);
+      // Magnitude difference (phase ignored, see dbSplMagnitudeDifferenceToDbSpl)
       const float sourceMag = calculateMagnitude(sourceReal, sourceImag);
       const float encodedMag = calculateMagnitude(encodedReal, encodedImag);
       const float errMag = std::abs(sourceMag - encodedMag);
-
-      //const float sourceDbSpl = amplitudeToDbSpl(sourceMag, kFullScale16BitSampleAmplitude, fullScaleDbSpl);
-      //const float encodedDbSpl = amplitudeToDbSpl(encodedMag, kFullScale16BitSampleAmplitude, fullScaleDbSpl);
-      const float sourceDbFS = amplitudeToDbFS(sourceMag);
-      const float encodedDbFS = amplitudeToDbFS(encodedMag);
-      const float errDbFS = amplitudeToDbFS(errMag);
-
-
-      // convert linear amplitude to dBFS
-      //const float errDbFS = 20.0f * std::log10f(std::max(errMag, kMinLinearMagnitudeDifference)); // negative value
-      // offset to convert from dBFS to dB SPL
-      const float errDbSpl = errDbFS + fullScaleDbSpl;
-      const float audibleErrDb = std::max(0.0f, errDbSpl - thresholdDbSpl);
+      const float errDbSpl = calibration.amplitudeToDbSpl(errMag);
+      const float audibleErrDb = Psychoacoustics::perceptualErrorAboveThresholdDb(errDbSpl, thresholdDbSpl);
 
       if (shouldLog) {
-        constexpr float scale = 32768.0f;
-        LogInfo(kLogCategory, "source:  (%0.02f, %0.02f, mag %0.02f, %0.1f dB SPL)", sourceReal*scale, sourceImag*scale, sourceMag*scale, sourceDbFS + fullScaleDbSpl);
-        LogInfo(kLogCategory, "encoded: (%0.02f, %0.02f, mag %0.02f, %0.1f dB SPL)", encodedReal*scale, encodedImag*scale, encodedMag*scale, encodedDbFS + fullScaleDbSpl);
-        LogInfo(kLogCategory, "errMag %0.02f, errDbFS %0.01f, errDbSpl %0.01f, audibleErrDb %0.01f", errMag*scale, errDbFS, errDbSpl, audibleErrDb);
-
-        //LogInfo(kLogCategory, "source:  (%0.02f, %0.02f, mag %0.02f, %0.1f dB SPL)", sourceReal, sourceImag, sourceMag, sourceDbFS + fullScaleDbSpl);
-        //LogInfo(kLogCategory, "encoded: (%0.02f, %0.02f, mag %0.02f, %0.1f dB SPL)", encodedReal, encodedImag, encodedMag, encodedDbFS + fullScaleDbSpl);
-        //LogInfo(kLogCategory, "errMag %0.02f, errDbFS %0.01f, errDbSpl %0.01f", errMag, errDbFS, errDbSpl);
+        LogInfo(kLogCategory, "source:  (%0.02f, %0.02f, mag %0.02f, %0.1f dB SPL)",
+          sourceReal, sourceImag, sourceMag, calibration.amplitudeToDbSpl(sourceMag));
+        LogInfo(kLogCategory, "encoded: (%0.02f, %0.02f, mag %0.02f, %0.1f dB SPL)",
+          encodedReal, encodedImag, encodedMag, calibration.amplitudeToDbSpl(encodedMag));
+        LogInfo(kLogCategory, "errMag %0.02f, errDbFS %0.01f, errDbSpl %0.01f, threshold %0.01f dB SPL, audibleErrDb %0.01f",
+          errMag, calibration.amplitudeToDbFS(errMag), errDbSpl, thresholdDbSpl, audibleErrDb);
       }
       return audibleErrDb;
     }
 
-
     void computeFftBinErrorsDb(
         const FloatArray& sourceReal, const FloatArray& sourceImag,
         const FloatArray& encodedReal, const FloatArray& encodedImag,
-        const FloatArray& thresholdDbSpl, float fullScaleDbSpl,
+        const float* thresholdDbSpl, const LoudnessCalibration& calibration,
         int numBins, float gainScale,
         FloatArray& outErrorDb, bool shouldLog) {
       outErrorDb.resize(numBins);
@@ -197,21 +156,31 @@ namespace Evaluation {
         outErrorDb[i] = computeFftBinErrorDb(
           sourceReal[i] * gainScale, sourceImag[i] * gainScale,
           encodedReal[i] * gainScale, encodedImag[i] * gainScale,
-          thresholdDbSpl[i], fullScaleDbSpl, shouldLog && i==5);
+          thresholdDbSpl[i], calibration, shouldLog && i==5);
       }
     }
 
   }
 
+  Psychoacoustics::FrequencyGrid getComparisonFrequencyGrid(uint32_t sampleRate, const PerceptualComparisonOptions& options) {
+    return Psychoacoustics::FrequencyGrid::fftBins(static_cast<int>(sampleRate), options.fftSize);
+  }
 
-
-
+  std::unique_ptr<Psychoacoustics::IPsychoacousticModel> createComparisonModel(
+      Psychoacoustics::PsychoacousticModelType type,
+      const Psychoacoustics::LoudnessCalibration& calibration,
+      uint32_t sampleRate,
+      const PerceptualComparisonOptions& options) {
+    return Psychoacoustics::createPsychoacousticModel(type, ArrayPool::create(), calibration,
+      static_cast<int>(sampleRate), getComparisonFrequencyGrid(sampleRate, options));
+  }
 
   bool perceptuallyCompareAudio(
       const std::vector<FloatArray>& sourceChannels,
       const std::vector<FloatArray>& encodedChannels,
       uint32_t sampleRate,
       const PerceptualComparisonOptions& options,
+      Psychoacoustics::IPsychoacousticModel& model,
       PerceptualComparisonResult& result) {
     result = PerceptualComparisonResult();
     result.options = options;
@@ -232,6 +201,11 @@ namespace Evaluation {
       LogError(kLogCategory, "No audio channels to compare");
       return false;
     }
+    if (sourceChannels.size() > Psychoacoustics::IPsychoacousticModel::kNumChannels) {
+      LogError(kLogCategory, "Only mono and stereo audio can be compared (got %d channels)",
+        (int)sourceChannels.size());
+      return false;
+    }
     if (sourceChannels.size() != encodedChannels.size()) {
       LogError(kLogCategory, "Audio has different channel counts (%d vs %d)",
         (int)sourceChannels.size(), (int)encodedChannels.size());
@@ -241,6 +215,15 @@ namespace Evaluation {
       LogError(kLogCategory, "Sample rate must be positive");
       return false;
     }
+    const Psychoacoustics::FrequencyGrid expectedGrid = getComparisonFrequencyGrid(sampleRate, options);
+    const Psychoacoustics::FrequencyGrid& modelGrid = model.getFrequencyGrid();
+    if (model.getSampleRate() != static_cast<int>(sampleRate) || modelGrid.count != expectedGrid.count ||
+        modelGrid.firstHz != expectedGrid.firstHz || modelGrid.spacingHz != expectedGrid.spacingHz) {
+      LogError(kLogCategory, "The psychoacoustic model's sample rate or frequency grid doesn't match "
+        "the comparison (create it with createComparisonModel)");
+      return false;
+    }
+    const LoudnessCalibration& calibration = model.getCalibration();
 
     size_t numChannels = sourceChannels.size();
     size_t sourceNumSamples = sourceChannels[0].size();
@@ -249,16 +232,41 @@ namespace Evaluation {
       sourceNumSamples = std::min(sourceNumSamples, sourceChannels[ch].size());
       encodedNumSamples = std::min(encodedNumSamples, encodedChannels[ch].size());
     }
-    size_t numSamples = std::min(sourceNumSamples, encodedNumSamples);
-    if (sourceNumSamples != encodedNumSamples) {
-      LogWarning(kLogCategory,
-        "Source and encoded audio have different lengths (%d vs %d samples), comparing the first %d samples",
-        (int)sourceNumSamples, (int)encodedNumSamples, (int)numSamples);
+    // Line up the encoded audio with the source
+    int delay = options.encodedDelaySamples;
+    bool isInverted = false;
+    if (options.autoAlign) {
+      if (!findEncodedDelay(sourceChannels, encodedChannels, options.maxAutoAlignSamples, delay, isInverted)) {
+        LogWarning(kLogCategory, "Unable to find the encoded audio's delay, assuming none");
+        delay = 0;
+      }
+      LogVerbose(kLogCategory, "Encoded audio delay: %d samples%s", delay, isInverted ? " (polarity inverted)" : "");
+    }
+    const size_t sourceStart = delay < 0 ? static_cast<size_t>(-delay) : 0;
+    const size_t encodedStart = delay > 0 ? static_cast<size_t>(delay) : 0;
+    if (sourceStart >= sourceNumSamples || encodedStart >= encodedNumSamples) {
+      LogError(kLogCategory, "The encoded audio's delay (%d samples) leaves nothing to compare", delay);
+      return false;
+    }
+    size_t numSamples = std::min(sourceNumSamples - sourceStart, encodedNumSamples - encodedStart);
+    if (sourceNumSamples - sourceStart != encodedNumSamples - encodedStart) {
+      // A delayed decoder's output is usually a little longer, so only flag a mismatch beyond that
+      const bool isExpected = (delay != 0);
+      if (isExpected) {
+        LogVerbose(kLogCategory, "Comparing %d samples (source %d, encoded %d, delay %d)",
+          (int)numSamples, (int)sourceNumSamples, (int)encodedNumSamples, delay);
+      } else {
+        LogWarning(kLogCategory,
+          "Source and encoded audio have different lengths (%d vs %d samples), comparing the first %d samples",
+          (int)sourceNumSamples, (int)encodedNumSamples, (int)numSamples);
+      }
     }
 
     result.sampleRate = sampleRate;
     result.numChannels = static_cast<uint32_t>(numChannels);
     result.numSamplesAnalyzed = numSamples;
+    result.encodedDelaySamples = delay;
+    result.isEncodedInverted = isInverted;
 
     // Perform the comparison with overlapping windows
     int fftSize = options.fftSize;
@@ -277,29 +285,50 @@ namespace Evaluation {
     }
     float windowGain = windowSum / 2.0f;
 
-    FloatArray athDbSpl = Psychoacoustics::generateATHTableDbSpl(result.sampleRate, fftSize);
-
     result.hopSize = hopSize;
     result.frequenciesHz = Psychoacoustics::generateFftFrequencyLookupTable(result.sampleRate, fftSize);
-    result.thresholdDbSpl = athDbSpl;
+    result.thresholdDbSpl = model.getAbsoluteThresholdsDbSpl();
+    result.modelName = model.getName();
+    result.fullScaleDbSpl = calibration.fullScaleDbSpl;
+
+    // Feed the source audio (the masker) to the model until it's ready through endSample
+    size_t numSamplesFedToModel = 0;
+    auto prepareModelThrough = [&](size_t endSample) {
+      while (!model.isReadyThrough(static_cast<int64_t>(endSample))) {
+        if (numSamplesFedToModel >= numSamples) {
+          model.processStreamEnd();
+          break;
+        }
+        const size_t chunkSize = std::min(kModelInputChunkSamples, numSamples - numSamplesFedToModel);
+        const float* left = &sourceChannels[0][sourceStart + numSamplesFedToModel];
+        const float* right = &sourceChannels[numChannels > 1 ? 1 : 0][sourceStart + numSamplesFedToModel];
+        model.processStereoInput(left, right, chunkSize);
+        numSamplesFedToModel += chunkSize;
+      }
+    };
 
     // Allocate and calculate the spectrums in dB SPL, and error in dB
     FloatArray sourceReal, sourceImag, encodedReal, encodedImag;
     FloatArray sourceDbSpl, encodedDbSpl, errorSignalDbSpl, perBinErrorDb(numBins), frameErrorDb(numBins);
-    FloatArray frameSourceDbSpl(numBins), frameEncodedDbSpl(numBins);
+    FloatArray frameSourceDbSpl(numBins), frameEncodedDbSpl(numBins), frameThresholdDbSpl(numBins);
     int frameIndex = 0;
     float channelScale = 1.0f / static_cast<float>(numChannels); // average error if stereo channels
     for (size_t frameStart = 0; frameStart + fftSize <= numSamples; frameStart += hopSize, ++frameIndex) {
       std::fill(frameErrorDb.begin(), frameErrorDb.end(), 0.0f);
       std::fill(frameSourceDbSpl.begin(), frameSourceDbSpl.end(), 0.0f);
       std::fill(frameEncodedDbSpl.begin(), frameEncodedDbSpl.end(), 0.0f);
+      std::fill(frameThresholdDbSpl.begin(), frameThresholdDbSpl.end(), 0.0f);
+      const size_t frameEnd = frameStart + fftSize;
+      prepareModelThrough(frameEnd);
       for (size_t ch = 0; ch < numChannels; ++ch) {
-        computeWindowedFftBins(sourceChannels[ch], frameStart, window, sourceReal, sourceImag);
-        computeWindowedFftBins(encodedChannels[ch], frameStart, window, encodedReal, encodedImag);
+        FloatArrayPtr thresholdDbSpl = model.getThresholdsDbSpl(
+          static_cast<int>(ch), static_cast<int64_t>(frameStart), static_cast<int64_t>(frameEnd));
+        computeWindowedFftBins(sourceChannels[ch], sourceStart + frameStart, window, sourceReal, sourceImag);
+        computeWindowedFftBins(encodedChannels[ch], encodedStart + frameStart, window, encodedReal, encodedImag);
 
         // Loudness of the source and encoded signals themselves, in dB SPL (kept for display/JSON)
-        fftSpectrumToDbSpl(sourceReal, sourceImag, numBins, windowGain, options.referenceSplDb, sourceDbSpl);
-        fftSpectrumToDbSpl(encodedReal, encodedImag, numBins, windowGain, options.referenceSplDb, encodedDbSpl);
+        fftSpectrumToDbSpl(sourceReal, sourceImag, numBins, windowGain, calibration, sourceDbSpl);
+        fftSpectrumToDbSpl(encodedReal, encodedImag, numBins, windowGain, calibration, encodedDbSpl);
 
 
         /*
@@ -310,12 +339,12 @@ namespace Evaluation {
           errorSignalDbSpl.data(),
           athDbSpl.data(), perBinErrorDb.data());
         */
-        const float sampleScale = 1.0f / (32768 * windowGain);
+        const float amplitudeScale = 1.0f / windowGain;
         const bool shouldLog = (ch==0 && frameIndex==910);
         computeFftBinErrorsDb(
           sourceReal, sourceImag, encodedReal, encodedImag,
-          athDbSpl, options.referenceSplDb,
-          numBins, sampleScale,
+          thresholdDbSpl->data(), calibration,
+          numBins, amplitudeScale,
           perBinErrorDb, shouldLog);
 
 
@@ -323,17 +352,21 @@ namespace Evaluation {
           frameErrorDb[i] += perBinErrorDb[i] * channelScale;
           frameSourceDbSpl[i] += sourceDbSpl[i] * channelScale;
           frameEncodedDbSpl[i] += encodedDbSpl[i] * channelScale;
+          frameThresholdDbSpl[i] += (*thresholdDbSpl)[i] * channelScale;
         }
+        // The next frame starts one hop later
+        model.discardBefore(static_cast<int>(ch), static_cast<int64_t>(frameStart + hopSize));
       }
 
       // Return result
       FramePerceptualError frameResult;
       frameResult.frameIndex = frameIndex;
-      frameResult.startSample = frameStart;
+      frameResult.startSample = sourceStart + frameStart;
       frameResult.rmseDb = getRootMeanSquared(frameErrorDb.data(), 0, numBins);
       if (options.storePerBinSpectrums) {
         frameResult.sourceDbSpl = frameSourceDbSpl;
         frameResult.encodedDbSpl = frameEncodedDbSpl;
+        frameResult.thresholdDbSpl = frameThresholdDbSpl;
         frameResult.errorDb = frameErrorDb;
       }
       result.frames.push_back(frameResult);
@@ -348,9 +381,110 @@ namespace Evaluation {
     return true;
   }
 
+  bool findEncodedDelay(
+      const std::vector<FloatArray>& sourceChannels,
+      const std::vector<FloatArray>& encodedChannels,
+      int maxDelaySamples,
+      int& outDelaySamples,
+      bool& outIsInverted) {
+    outDelaySamples = 0;
+    outIsInverted = false;
+    if (sourceChannels.empty() || encodedChannels.empty() || maxDelaySamples < 0) {
+      return false;
+    }
+    size_t sourceLength = sourceChannels[0].size(), encodedLength = encodedChannels[0].size();
+    for (const FloatArray& c : sourceChannels) sourceLength = std::min(sourceLength, c.size());
+    for (const FloatArray& c : encodedChannels) encodedLength = std::min(encodedLength, c.size());
+
+    // Correlate a source segment against the encoded audio around the same position
+    constexpr size_t kSegmentLength = 131072; // about 3 seconds at 44.1 kHz
+    const size_t maxDelay = static_cast<size_t>(maxDelaySamples);
+    const size_t start = std::max(maxDelay, sourceLength / 3);
+    if (start + kSegmentLength > sourceLength) {
+      return false;
+    }
+    size_t fftSize = 2;
+    while (fftSize < kSegmentLength + 2 * maxDelay) {
+      fftSize *= 2;
+    }
+    // Sum the channels (mono), so the search runs once
+    auto monoSample = [](const std::vector<FloatArray>& channels, size_t i) {
+      float sum = 0.0f;
+      for (const FloatArray& c : channels) sum += c[i];
+      return sum;
+    };
+    FloatArray sourceReal(fftSize, 0.0f), sourceImag(fftSize, 0.0f);
+    FloatArray encodedReal(fftSize, 0.0f), encodedImag(fftSize, 0.0f);
+    for (size_t i = 0; i < kSegmentLength; ++i) {
+      sourceReal[i] = monoSample(sourceChannels, start + i);
+    }
+    // encodedReal[k] is encoded sample (start - maxDelay + k)
+    for (size_t k = 0; k < kSegmentLength + 2 * maxDelay; ++k) {
+      const size_t i = start - maxDelay + k;
+      if (i < encodedLength) {
+        encodedReal[k] = monoSample(encodedChannels, i);
+      }
+    }
+    // Cross-correlation by FFT: r[k] = sum over i of source[i] * encoded[i + k], from conj(S) * E
+    const int n = static_cast<int>(fftSize);
+    FFT::forwardFFT(sourceReal.data(), sourceImag.data(), n);
+    FFT::forwardFFT(encodedReal.data(), encodedImag.data(), n);
+    for (int i = 0; i < n; ++i) {
+      const float re = sourceReal[i] * encodedReal[i] + sourceImag[i] * encodedImag[i];
+      const float im = sourceReal[i] * encodedImag[i] - sourceImag[i] * encodedReal[i];
+      encodedReal[i] = re;
+      encodedImag[i] = im;
+    }
+    FFT::inverseFFT(encodedReal.data(), encodedImag.data(), n);
+    float best = 0.0f;
+    int bestK = -1;
+    for (int k = 0; k <= 2 * maxDelaySamples; ++k) {
+      if (std::fabs(encodedReal[k]) > std::fabs(best)) {
+        best = encodedReal[k];
+        bestK = k;
+      }
+    }
+    if (bestK < 0) {
+      return false;
+    }
+    outDelaySamples = bestK - maxDelaySamples;
+    outIsInverted = (best < 0.0f);
+    return true;
+  }
+
+  ComparisonSummary summarizeComparison(const PerceptualComparisonResult& result) {
+    ComparisonSummary summary;
+    const size_t numFrames = result.frames.size();
+    summary.overallRmseDb = result.overallRmseDb;
+    if (numFrames == 0) {
+      return summary;
+    }
+    std::vector<size_t> order(numFrames);
+    for (size_t i = 0; i < numFrames; ++i) {
+      order[i] = i;
+    }
+    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+      return result.frames[a].rmseDb < result.frames[b].rmseDb;
+    });
+    auto atFraction = [&](double fraction) {
+      size_t index = static_cast<size_t>(fraction * static_cast<double>(numFrames - 1) + 0.5);
+      return result.frames[order[index]].rmseDb;
+    };
+    summary.medianDb = atFraction(0.5);
+    summary.percentile95Db = atFraction(0.95);
+    const FramePerceptualError& worst = result.frames[order.back()];
+    summary.worstDb = worst.rmseDb;
+    summary.worstFrameIndex = worst.frameIndex;
+    summary.worstFrameSeconds = result.sampleRate > 0 ?
+      static_cast<double>(worst.startSample) / static_cast<double>(result.sampleRate) : 0.0;
+    return summary;
+  }
+
   bool perceptuallyCompareWavFiles(
       const std::string& losslessSourceFilename, const std::string& lossyEncodedFilename,
       const PerceptualComparisonOptions& options,
+      Psychoacoustics::PsychoacousticModelType modelType,
+      const Psychoacoustics::LoudnessCalibration& calibration,
       PerceptualComparisonResult& result) {
     // Read WAV files and verify their formats match
     WavFilePcmData sourceAudio, encodedAudio;
@@ -373,40 +507,29 @@ namespace Evaluation {
       return false;
     }
 
+    const uint32_t sampleRate = sourceAudio.info.samplesPerSecond;
+    auto model = createComparisonModel(modelType, calibration, sampleRate, options);
     return perceptuallyCompareAudio(sourceAudio.channels, encodedAudio.channels,
-      sourceAudio.info.samplesPerSecond, options, result);
+      sampleRate, options, *model, result);
   }
 
   void logComparisonSummary(const PerceptualComparisonResult& result, const char* logCategory) {
-    const size_t numFrames = result.frames.size();
-    if (numFrames == 0) {
+    if (result.frames.empty()) {
       LogInfo(logCategory, "No analysis frames to summarize");
       return;
     }
-    std::vector<size_t> order(numFrames);
-    for (size_t i = 0; i < numFrames; ++i) {
-      order[i] = i;
-    }
-    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
-      return result.frames[a].rmseDb < result.frames[b].rmseDb;
-    });
-    auto frameAtFraction = [&](double fraction) -> const FramePerceptualError& {
-      size_t index = static_cast<size_t>(fraction * static_cast<double>(numFrames - 1) + 0.5);
-      return result.frames[order[index]];
-    };
-    auto seconds = [&](const FramePerceptualError& frame) {
-      return result.sampleRate > 0 ?
-        static_cast<double>(frame.startSample) / static_cast<double>(result.sampleRate) : 0.0;
-    };
-    const FramePerceptualError& median = frameAtFraction(0.5);
-    const FramePerceptualError& p95 = frameAtFraction(0.95);
-    const FramePerceptualError& worst = result.frames[order.back()];
+    const ComparisonSummary summary = summarizeComparison(result);
     LogInfo(logCategory, "Analyzed %d frames over %d samples (%.2f seconds)",
-      (int)numFrames, (int)result.numSamplesAnalyzed,
+      (int)result.frames.size(), (int)result.numSamplesAnalyzed,
       result.sampleRate > 0 ? static_cast<double>(result.numSamplesAnalyzed) / result.sampleRate : 0.0);
+    if (result.encodedDelaySamples != 0 || result.isEncodedInverted) {
+      LogInfo(logCategory, "Compensated for an encoded delay of %d samples%s",
+        result.encodedDelaySamples, result.isEncodedInverted ? " (polarity inverted)" : "");
+    }
     LogInfo(logCategory, "Perceptual error per frame: median %.2f dB, 95th percentile %.2f dB, worst %.2f dB (frame %d, t=%.3fs)",
-      median.rmseDb, p95.rmseDb, worst.rmseDb, worst.frameIndex, seconds(worst));
-    LogInfo(logCategory, "Overall perceptual error (rMSE): %.2f dB", result.overallRmseDb);
+      summary.medianDb, summary.percentile95Db, summary.worstDb, summary.worstFrameIndex, summary.worstFrameSeconds);
+    LogInfo(logCategory, "Overall perceptual error (rMSE, %s model): %.2f dB",
+      result.modelName.c_str(), result.overallRmseDb);
   }
 
   namespace {
@@ -441,7 +564,8 @@ namespace Evaluation {
     fprintf(file, "  \"fftSize\": %d,\n", result.options.fftSize);
     fprintf(file, "  \"hopSize\": %d,\n", result.hopSize);
     fprintf(file, "  \"overlapFraction\": %.4f,\n", result.options.overlapFraction);
-    fprintf(file, "  \"referenceSplDb\": %.1f,\n", result.options.referenceSplDb);
+    fprintf(file, "  \"referenceSplDb\": %.1f,\n", result.fullScaleDbSpl);
+    fprintf(file, "  \"psychoacousticModel\": \"%s\",\n", result.modelName.c_str());
     fprintf(file, "  \"overallRmseDb\": %.1f,\n", result.overallRmseDb);
 
     fprintf(file, "  \"frequenciesHz\": ");
@@ -466,6 +590,8 @@ namespace Evaluation {
       writeJsonFloatArray(file, frame.sourceDbSpl, 1);
       fprintf(file, ",\n      \"encodedDbSpl\": ");
       writeJsonFloatArray(file, frame.encodedDbSpl, 1);
+      fprintf(file, ",\n      \"thresholdDbSpl\": ");
+      writeJsonFloatArray(file, frame.thresholdDbSpl, 1);
       fprintf(file, ",\n      \"errorDb\": ");
       writeJsonFloatArray(file, frame.errorDb, 1);
       fprintf(file, "\n    }%s\n", (i + 1 < result.frames.size()) ? "," : "");
@@ -473,6 +599,40 @@ namespace Evaluation {
     fprintf(file, "  ]\n");
     fprintf(file, "}\n");
 
+    fclose(file);
+    return true;
+  }
+
+  bool writeComparisonSummaryJson(const PerceptualComparisonResult& result, const std::string& filename) {
+    FILE* file = fopen(filename.c_str(), "w");
+    if (!file) {
+      LogError(kLogCategory, "Unable to open file for writing: %s", filename.c_str());
+      return false;
+    }
+    const ComparisonSummary summary = summarizeComparison(result);
+    fprintf(file, "{\n");
+    fprintf(file, "  \"psychoacousticModel\": \"%s\",\n", result.modelName.c_str());
+    fprintf(file, "  \"referenceSplDb\": %.1f,\n", result.fullScaleDbSpl);
+    fprintf(file, "  \"sampleRate\": %u,\n", result.sampleRate);
+    fprintf(file, "  \"numChannels\": %u,\n", result.numChannels);
+    fprintf(file, "  \"numSamplesAnalyzed\": %zu,\n", result.numSamplesAnalyzed);
+    fprintf(file, "  \"encodedDelaySamples\": %d,\n", result.encodedDelaySamples);
+    fprintf(file, "  \"isEncodedInverted\": %s,\n", result.isEncodedInverted ? "true" : "false");
+    fprintf(file, "  \"fftSize\": %d,\n", result.options.fftSize);
+    fprintf(file, "  \"hopSize\": %d,\n", result.hopSize);
+    fprintf(file, "  \"overallRmseDb\": %.4f,\n", summary.overallRmseDb);
+    fprintf(file, "  \"medianDb\": %.4f,\n", summary.medianDb);
+    fprintf(file, "  \"percentile95Db\": %.4f,\n", summary.percentile95Db);
+    fprintf(file, "  \"worstDb\": %.4f,\n", summary.worstDb);
+    fprintf(file, "  \"worstFrameIndex\": %d,\n", summary.worstFrameIndex);
+    fprintf(file, "  \"worstFrameSeconds\": %.5f,\n", summary.worstFrameSeconds);
+    // Every frame's start sample is firstFrameStartSample + index * hopSize
+    fprintf(file, "  \"firstFrameStartSample\": %zu,\n", result.frames.empty() ? 0 : result.frames[0].startSample);
+    fprintf(file, "  \"frameRmseDb\": [");
+    for (size_t i = 0; i < result.frames.size(); ++i) {
+      fprintf(file, "%s%.3f", i > 0 ? "," : "", result.frames[i].rmseDb);
+    }
+    fprintf(file, "]\n}\n");
     fclose(file);
     return true;
   }

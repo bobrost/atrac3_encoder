@@ -16,7 +16,11 @@ struct EvaluationOptions {
   std::string fftSizeArg = "512";
   std::string overlapArg = "0.5";
   std::string referenceSplDbArg = "96.0";
+  std::string modelArg = "masking";
   std::string outputJsonFilename; // Optional, see --output-json
+  std::string summaryJsonFilename; // Optional, see --summary-json
+  std::string delayArg; // Optional, see --delay
+  bool autoAlign = false;
   LogLevel logLevel = LogLevel::Info;
 };
 
@@ -27,8 +31,17 @@ bool parseCommandLineOptions(EvaluationOptions& options, int argn, char** argv) 
   optionsParser.add({"--fft-size"}, options.fftSizeArg, "Analysis frame size in samples (default 512)");
   optionsParser.add({"--overlap"}, options.overlapArg, "Fraction of each analysis frame that overlaps the next, e.g. 0.5 for 50% (default 0.5)");
   optionsParser.add({"--reference-spl"}, options.referenceSplDbArg, "Assumed dB SPL of a 0 dBFS full-scale signal (default 96.0)");
+  optionsParser.add({"--model"}, options.modelArg,
+    "Perceptual thresholds to measure error against: 'masking' (default; the absolute threshold of "
+    "hearing plus masking by the source signal) or 'ath' (the absolute threshold of hearing only)");
   optionsParser.add({"-o","--output-json"}, options.outputJsonFilename,
     "Write full per-frame spectrum/error data as JSON to this file (viewable with tools/wav_compare_viewer.html)");
+  optionsParser.add({"--summary-json"}, options.summaryJsonFilename,
+    "Write a compact JSON summary (overall, median, 95th percentile, worst, and each frame's error) to this file");
+  optionsParser.add({"--delay"}, options.delayArg,
+    "Delay of the encoded audio in samples (encoded sample i + delay lines up with source sample i)");
+  optionsParser.add({"--auto-align"}, [&](){options.autoAlign = true;},
+    "Find the encoded audio's delay automatically by cross-correlation (overrides --delay)");
   optionsParser.add({"-q","--quiet"}, [&](){options.logLevel = LogLevel::None;}, "No logging");
   optionsParser.add({"--info"}, [&](){options.logLevel = LogLevel::Info;}, "Info level logging (default)");
   optionsParser.add({"-v","--verbose"}, [&](){options.logLevel = LogLevel::Verbose;}, "Verbose logging");
@@ -109,22 +122,34 @@ int main(int argn, char** argv) {
   logger.setLevel(options.logLevel);
 
   Evaluation::PerceptualComparisonOptions comparisonOptions;
+  Psychoacoustics::LoudnessCalibration calibration;
   try {
     comparisonOptions.fftSize = std::stoi(options.fftSizeArg);
     comparisonOptions.overlapFraction = std::stof(options.overlapArg);
-    comparisonOptions.referenceSplDb = std::stof(options.referenceSplDbArg);
+    calibration.fullScaleDbSpl = std::stof(options.referenceSplDbArg);
+    if (!options.delayArg.empty()) {
+      comparisonOptions.encodedDelaySamples = std::stoi(options.delayArg);
+    }
   } catch (const std::exception&) {
-    LogError(kLogCategory, "Invalid numeric value for --fft-size, --overlap, or --reference-spl");
+    LogError(kLogCategory, "Invalid numeric value for --fft-size, --overlap, --reference-spl, or --delay");
+    return -1;
+  }
+  Psychoacoustics::PsychoacousticModelType modelType;
+  if (!Psychoacoustics::parseModelTypeName(options.modelArg, modelType)) {
+    LogError(kLogCategory, "Unknown --model: %s (expected 'masking' or 'ath')", options.modelArg.c_str());
     return -1;
   }
   comparisonOptions.storePerBinSpectrums = !options.outputJsonFilename.empty();
+  comparisonOptions.autoAlign = options.autoAlign;
 
-  LogInfo(kLogCategory, "Comparing lossless '%s' against encoded '%s' (fftSize=%d, overlap=%.0f%%)",
+  LogInfo(kLogCategory, "Comparing lossless '%s' against encoded '%s' (fftSize=%d, overlap=%.0f%%, model=%s)",
     options.originalFilename.c_str(), options.encodedFilename.c_str(),
-    comparisonOptions.fftSize, comparisonOptions.overlapFraction * 100.0f);
+    comparisonOptions.fftSize, comparisonOptions.overlapFraction * 100.0f,
+    Psychoacoustics::getModelTypeName(modelType));
 
   Evaluation::PerceptualComparisonResult result;
-  if (!Evaluation::perceptuallyCompareWavFiles(options.originalFilename, options.encodedFilename, comparisonOptions, result)) {
+  if (!Evaluation::perceptuallyCompareWavFiles(options.originalFilename, options.encodedFilename,
+      comparisonOptions, modelType, calibration, result)) {
     LogError(kLogCategory, "Comparison failed");
     return -1;
   }
@@ -140,6 +165,13 @@ int main(int argn, char** argv) {
   logDebugBinInfo(result);
 
   Evaluation::logComparisonSummary(result, kLogCategory);
+
+  if (!options.summaryJsonFilename.empty()) {
+    if (!Evaluation::writeComparisonSummaryJson(result, options.summaryJsonFilename)) {
+      LogError(kLogCategory, "Failed to write summary JSON to %s", options.summaryJsonFilename.c_str());
+      return -1;
+    }
+  }
 
   if (!options.outputJsonFilename.empty()) {
     if (!Evaluation::writeComparisonResultJson(result, options.outputJsonFilename)) {

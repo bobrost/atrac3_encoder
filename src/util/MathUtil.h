@@ -30,6 +30,22 @@ inline float calculateMagnitude(float x, float y) {
   return std::sqrtf(x*x + y*y);
 }
 
+// Convert an amplitude (voltage, pressure, or sample value) ratio to decibels
 inline float gainToDecibels(float voltageGain) {
   return 20.0f * std::log10(voltageGain);
+}
+
+// Convert decibels to an amplitude (voltage, pressure, or sample value) ratio
+inline float decibelsToGain(float decibels) {
+  return std::pow(10.0f, decibels / 20.0f);
+}
+
+// Convert a power (intensity, or squared amplitude) ratio to decibels
+inline float powerRatioToDecibels(float powerRatio) {
+  return 10.0f * std::log10(powerRatio);
+}
+
+// Convert decibels to a power (intensity, or squared amplitude) ratio
+inline float decibelsToPowerRatio(float decibels) {
+  return std::pow(10.0f, decibels / 10.0f);
 }

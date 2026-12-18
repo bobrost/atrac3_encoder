@@ -25,6 +25,7 @@ $(wildcard $(SRCDIR)/io/*.cpp) \
 $(wildcard $(SRCDIR)/util/*.cpp) \
 $(wildcard $(SRCDIR)/dsp/*.cpp) \
 $(wildcard $(SRCDIR)/atrac/*.cpp) \
+$(wildcard $(SRCDIR)/psychoacoustics/*.cpp) \
 $(wildcard $(SRCDIR)/evaluation/*.cpp)
 endef
 
@@ -34,7 +35,7 @@ DECODER_OBJ = $(DECODER_SRC:$(SRCDIR)/%.cpp=$(OBJDIR)/%.o)
 DECODER_TARGET = decoder
 
 ENCODER_SRC = $(SRCDIR)/main_encoder.cpp \
-	$(wildcard $(SRCDIR)/encoder2/*.cpp) \
+	$(wildcard $(SRCDIR)/encoder/*.cpp) \
 	$(BASE_SRC)
 ENCODER_OBJ = $(ENCODER_SRC:$(SRCDIR)/%.cpp=$(OBJDIR)/%.o)
 ENCODER_TARGET = encoder

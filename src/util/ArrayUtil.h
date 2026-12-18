@@ -3,6 +3,7 @@
 #include <vector>
 #include <functional>
 #include <stack>
+#include <memory>
 #include <mutex>
 #include <unordered_map>
 
@@ -94,33 +95,45 @@ private:
 using FloatArrayPtr = std::shared_ptr<FloatArray>;
 using ByteArrayPtr = std::shared_ptr<ByteArray>;
 
-// A memory pool of float buffers. When all shared references to a buffer have
+// A memory pool of float and byte buffers. When all shared references to a buffer have
 // been released, the buffer automatically returns to the pool for later reuse.
 // The pool is most efficient when repeatedly requesting buffers of consistent sizes.
-class ArrayPool { //: public std::enable_shared_from_this<ArrayPool> {
+//
+// Create a pool with ArrayPool::create() and pass it to the code that needs buffers, or use the
+// static getFloats/getBytes shortcuts, which draw from a shared default pool. A pool stays alive
+// while anything holds its shared pointer, including any buffer it handed out.
+class ArrayPool : public std::enable_shared_from_this<ArrayPool> {
   public:
-    //static void init();
+    // Create a new, empty pool
+    static std::shared_ptr<ArrayPool> create();
+
+    // The shared default pool used by the static getFloats/getBytes shortcuts
+    static std::shared_ptr<ArrayPool> shared();
+
+    // Drop the shared default pool's reference (buffers still in use keep it alive until released)
     static void release();
 
-    // Create a new ArrayPool, which may be used to get FloatArray buffers.
-    // It will automatically delete itself once its shared pointer and all
-    // of its created buffers have all released or gone out of scope.
-    //static std::shared_ptr<ArrayPool> create();
-
-    // Get a float buffer of the requested size. (Threadsafe).
+    // Get a float buffer of the requested size from this pool. (Threadsafe).
+    // Its contents are unspecified (a recycled buffer keeps its previous values).
     // @param n Number of values in the buffer
     // @return A shared pointer to a buffer, which will automatically recycle
     //   back to the pool once all shared pointers have released.
-    static FloatArrayPtr getFloats(std::size_t n);
+    FloatArrayPtr acquireFloats(std::size_t n);
 
-    // Get a byte buffer of the requested size. (Threadsafe)
+    // Get a byte buffer of the requested size from this pool. (Threadsafe)
+    // Its contents are unspecified (a recycled buffer keeps its previous values).
     // @param n Number of bytes in the buffer
     // @return A shared pointer to a buffer, which will automatically recycle
     //   back to the pool once all shared pointers have released.
+    ByteArrayPtr acquireBytes(std::size_t n);
+
+    // Shortcut for shared()->acquireFloats(n)
+    static FloatArrayPtr getFloats(std::size_t n);
+
+    // Shortcut for shared()->acquireBytes(n)
     static ByteArrayPtr getBytes(std::size_t n);
 
   private:
-    static std::shared_ptr<ArrayPool> getInstance();
     static std::shared_ptr<ArrayPool> _instance;
 
     ArrayPool() = default;

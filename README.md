@@ -5,8 +5,18 @@ An in-progress encoder for the MiniDisc ATRAC3 codec.
 It currently supports only LP2 (132 kbps stereo). It takes a standard 44.1 kHz, 16-bit stereo PCM
 `.wav` file and writes an ATRAC3 LP2 `.wav` file.
 
-The encoder is an early, working version: it produces valid LP2 output, but doesn't yet use gain
-control, tonal components, or adaptive quantization, so quality is still a work in progress.
+The encoder is an early, working version: it produces valid LP2 output, and allocates bits across
+the spectrum using a psychoacoustic model (masking thresholds measured every 10 ms). It doesn't yet
+use gain control or tonal components, so quality is still a work in progress.
+
+Encoder options worth knowing (see `./encoder --help`):
+
+| Option | Effect |
+|---|---|
+| `--model ath\|masking` | Thresholds for bit allocation: masking by the signal (default), or the absolute threshold of hearing only |
+| `--measure-model ath\|masking` | Thresholds for `--measure` (default `masking`), kept separate so different encodings get scored the same way |
+| `--constant-bits` | Skip bit allocation and use one quantization table for every spectral block |
+| `--full-scale-db-spl <dB>` | Assumed playback loudness of a full-scale sine wave (default 96 dB SPL) |
 
 ## Building
 
@@ -59,7 +69,30 @@ To compare any two PCM files (for example, a file decoded by another ATRAC3 deco
 ```
 
 The measurement compares FFT magnitude spectra frame by frame and counts only error above the
-absolute threshold of hearing. It doesn't model masking yet.
+perceptual threshold. Both the encoder and `compare` take the threshold from a psychoacoustic
+model in `src/psychoacoustics/`: `masking` (the default) adds the masking produced by the source
+signal to the absolute threshold of hearing, and `ath` uses the absolute threshold only, which
+counts masked error as audible. Choose with `--model` for `compare`, or `--measure-model` for
+`encoder --measure`. Scores from different models aren't comparable.
+
+`compare` also takes `--auto-align`, which finds and undoes a decoder's delay (for example,
+1093 samples for Sony's LP2 files), and `--summary-json`, which writes the scores in a compact form
+for scripts.
+
+### Benchmarking
+
+`tools/benchmark.mjs` encodes the test mix with this encoder's variants, measures them and the
+reference codecs (LAME CBR and VBR, Sony's remote LP2 encoder, and atracdenc) against the lossless
+source, and prints a ranked report with the weighted average and worst cases, including a
+breakdown by clip:
+
+```
+tools/benchmark.mjs --label "what changed"
+```
+
+It writes the report, the decoded files (for listening), and a history of every run (for the
+change since the last run) to `data_local/benchmark/`. It expects the test mix and reference
+encodings in `unused/data/` (see `--help` to point elsewhere).
 
 ## Repository layout
 
