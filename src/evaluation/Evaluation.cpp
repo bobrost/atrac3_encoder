@@ -207,8 +207,10 @@ namespace Evaluation {
 
 
 
-  bool perceptuallyCompareWavFiles(
-      const std::string& losslessSourceFilename, const std::string& lossyEncodedFilename,
+  bool perceptuallyCompareAudio(
+      const std::vector<FloatArray>& sourceChannels,
+      const std::vector<FloatArray>& encodedChannels,
+      uint32_t sampleRate,
       const PerceptualComparisonOptions& options,
       PerceptualComparisonResult& result) {
     result = PerceptualComparisonResult();
@@ -225,39 +227,37 @@ namespace Evaluation {
       return false;
     }
 
-    // Read WAV files and verify they are valid and compatible for comparison
-    WavFilePcmData sourceAudio, encodedAudio;
-    if (!readWavFile(losslessSourceFilename, sourceAudio)) {
-      LogError(kLogCategory, "Unable to read target (lossless) file: %s", losslessSourceFilename.c_str());
+    // Verify the inputs are valid and compatible for comparison
+    if (sourceChannels.empty()) {
+      LogError(kLogCategory, "No audio channels to compare");
       return false;
     }
-    if (!readWavFile(lossyEncodedFilename, encodedAudio)) {
-      LogError(kLogCategory, "Unable to read encoded (lossy) file: %s", lossyEncodedFilename.c_str());
+    if (sourceChannels.size() != encodedChannels.size()) {
+      LogError(kLogCategory, "Audio has different channel counts (%d vs %d)",
+        (int)sourceChannels.size(), (int)encodedChannels.size());
       return false;
     }
-    if (sourceAudio.info.numChannels != encodedAudio.info.numChannels) {
-      LogError(kLogCategory, "Files have different channel counts (%d vs %d)",
-        sourceAudio.info.numChannels, encodedAudio.info.numChannels);
-      return false;
-    }
-    if (sourceAudio.info.samplesPerSecond != encodedAudio.info.samplesPerSecond) {
-      LogError(kLogCategory, "Files have different sample rates (%d vs %d)",
-        sourceAudio.info.samplesPerSecond, encodedAudio.info.samplesPerSecond);
+    if (sampleRate == 0) {
+      LogError(kLogCategory, "Sample rate must be positive");
       return false;
     }
 
-    size_t numChannels = sourceAudio.channels.size();
-    size_t sourceNumSamples = numChannels > 0 ? sourceAudio.channels[0].size() : 0;
-    size_t encodedNumSamples = numChannels > 0 ? encodedAudio.channels[0].size() : 0;
+    size_t numChannels = sourceChannels.size();
+    size_t sourceNumSamples = sourceChannels[0].size();
+    size_t encodedNumSamples = encodedChannels[0].size();
+    for (size_t ch = 1; ch < numChannels; ++ch) {
+      sourceNumSamples = std::min(sourceNumSamples, sourceChannels[ch].size());
+      encodedNumSamples = std::min(encodedNumSamples, encodedChannels[ch].size());
+    }
     size_t numSamples = std::min(sourceNumSamples, encodedNumSamples);
     if (sourceNumSamples != encodedNumSamples) {
       LogWarning(kLogCategory,
-        "Files have different lengths (%d vs %d samples), comparing the first %d samples",
+        "Source and encoded audio have different lengths (%d vs %d samples), comparing the first %d samples",
         (int)sourceNumSamples, (int)encodedNumSamples, (int)numSamples);
     }
 
-    result.sampleRate = sourceAudio.info.samplesPerSecond;
-    result.numChannels = sourceAudio.info.numChannels;
+    result.sampleRate = sampleRate;
+    result.numChannels = static_cast<uint32_t>(numChannels);
     result.numSamplesAnalyzed = numSamples;
 
     // Perform the comparison with overlapping windows
@@ -294,8 +294,8 @@ namespace Evaluation {
       std::fill(frameSourceDbSpl.begin(), frameSourceDbSpl.end(), 0.0f);
       std::fill(frameEncodedDbSpl.begin(), frameEncodedDbSpl.end(), 0.0f);
       for (size_t ch = 0; ch < numChannels; ++ch) {
-        computeWindowedFftBins(sourceAudio.channels[ch], frameStart, window, sourceReal, sourceImag);
-        computeWindowedFftBins(encodedAudio.channels[ch], frameStart, window, encodedReal, encodedImag);
+        computeWindowedFftBins(sourceChannels[ch], frameStart, window, sourceReal, sourceImag);
+        computeWindowedFftBins(encodedChannels[ch], frameStart, window, encodedReal, encodedImag);
 
         // Loudness of the source and encoded signals themselves, in dB SPL (kept for display/JSON)
         fftSpectrumToDbSpl(sourceReal, sourceImag, numBins, windowGain, options.referenceSplDb, sourceDbSpl);
@@ -346,6 +346,67 @@ namespace Evaluation {
     result.overallRmseDb = getRootMeanSquared(allFrameRmseDb.data(), 0, static_cast<int>(allFrameRmseDb.size()));
 
     return true;
+  }
+
+  bool perceptuallyCompareWavFiles(
+      const std::string& losslessSourceFilename, const std::string& lossyEncodedFilename,
+      const PerceptualComparisonOptions& options,
+      PerceptualComparisonResult& result) {
+    // Read WAV files and verify their formats match
+    WavFilePcmData sourceAudio, encodedAudio;
+    if (!readWavFile(losslessSourceFilename, sourceAudio)) {
+      LogError(kLogCategory, "Unable to read target (lossless) file: %s", losslessSourceFilename.c_str());
+      return false;
+    }
+    if (!readWavFile(lossyEncodedFilename, encodedAudio)) {
+      LogError(kLogCategory, "Unable to read encoded (lossy) file: %s", lossyEncodedFilename.c_str());
+      return false;
+    }
+    if (sourceAudio.info.numChannels != encodedAudio.info.numChannels) {
+      LogError(kLogCategory, "Files have different channel counts (%d vs %d)",
+        sourceAudio.info.numChannels, encodedAudio.info.numChannels);
+      return false;
+    }
+    if (sourceAudio.info.samplesPerSecond != encodedAudio.info.samplesPerSecond) {
+      LogError(kLogCategory, "Files have different sample rates (%d vs %d)",
+        sourceAudio.info.samplesPerSecond, encodedAudio.info.samplesPerSecond);
+      return false;
+    }
+
+    return perceptuallyCompareAudio(sourceAudio.channels, encodedAudio.channels,
+      sourceAudio.info.samplesPerSecond, options, result);
+  }
+
+  void logComparisonSummary(const PerceptualComparisonResult& result, const char* logCategory) {
+    const size_t numFrames = result.frames.size();
+    if (numFrames == 0) {
+      LogInfo(logCategory, "No analysis frames to summarize");
+      return;
+    }
+    std::vector<size_t> order(numFrames);
+    for (size_t i = 0; i < numFrames; ++i) {
+      order[i] = i;
+    }
+    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+      return result.frames[a].rmseDb < result.frames[b].rmseDb;
+    });
+    auto frameAtFraction = [&](double fraction) -> const FramePerceptualError& {
+      size_t index = static_cast<size_t>(fraction * static_cast<double>(numFrames - 1) + 0.5);
+      return result.frames[order[index]];
+    };
+    auto seconds = [&](const FramePerceptualError& frame) {
+      return result.sampleRate > 0 ?
+        static_cast<double>(frame.startSample) / static_cast<double>(result.sampleRate) : 0.0;
+    };
+    const FramePerceptualError& median = frameAtFraction(0.5);
+    const FramePerceptualError& p95 = frameAtFraction(0.95);
+    const FramePerceptualError& worst = result.frames[order.back()];
+    LogInfo(logCategory, "Analyzed %d frames over %d samples (%.2f seconds)",
+      (int)numFrames, (int)result.numSamplesAnalyzed,
+      result.sampleRate > 0 ? static_cast<double>(result.numSamplesAnalyzed) / result.sampleRate : 0.0);
+    LogInfo(logCategory, "Perceptual error per frame: median %.2f dB, 95th percentile %.2f dB, worst %.2f dB (frame %d, t=%.3fs)",
+      median.rmseDb, p95.rmseDb, worst.rmseDb, worst.frameIndex, seconds(worst));
+    LogInfo(logCategory, "Overall perceptual error (rMSE): %.2f dB", result.overallRmseDb);
   }
 
   namespace {

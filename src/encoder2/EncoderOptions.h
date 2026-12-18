@@ -13,7 +13,7 @@ namespace Atrac3Encoding {
       optionsParser.add({"-i","--input"}, options.inputFilename, "Select the input filename (a .wav file in uncompressed PCM format)");
       optionsParser.add({"-o","--output"}, options.outputFilename, "Select the output filename (a .wav file in ATRAC3 LP2 format)");
       optionsParser.add({"-q","--quiet"}, [&](){options.logLevel = LogLevel::None;}, "No logging");
-      optionsParser.add({"--info"}, [&](){options.logLevel = LogLevel::None;}, "Info level logging (default)");
+      optionsParser.add({"--info"}, [&](){options.logLevel = LogLevel::Info;}, "Info level logging (default)");
       optionsParser.add({"-v","--verbose"}, [&](){options.logLevel = LogLevel::Verbose;}, "Verbose logging");
       optionsParser.add({"-d","--debug"}, [&](){options.logLevel = LogLevel::Debug;}, "Debug level logging (all log messages)");
       optionsParser.add({"--skip-encoding"}, [&](){options.skipEncoding = true;}, "Load the input file, but do not do any encoding");
@@ -28,6 +28,10 @@ namespace Atrac3Encoding {
     std::string outputFilename;
     LogLevel logLevel = LogLevel::Info;
     bool skipEncoding = false;
+    // Decode the encoded result in memory and report its perceptual error against the input
+    bool measure = false;
+    // If set, also write the full per-frame measurement data as JSON to this file (implies measure)
+    std::string measureJsonFilename;
 
     // TODO: Psychoacoustics::Options psychoacousticOptions;
 

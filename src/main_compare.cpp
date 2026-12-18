@@ -139,8 +139,7 @@ int main(int argn, char** argv) {
   */
   logDebugBinInfo(result);
 
-  LogInfo(kLogCategory, "Analyzed %d frames over %d samples. Overall perceptual error (rMSE): %.2f dB",
-    (int)result.frames.size(), (int)result.numSamplesAnalyzed, result.overallRmseDb);
+  Evaluation::logComparisonSummary(result, kLogCategory);
 
   if (!options.outputJsonFilename.empty()) {
     if (!Evaluation::writeComparisonResultJson(result, options.outputJsonFilename)) {

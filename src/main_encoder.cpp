@@ -186,10 +186,10 @@ fileReader.readFile(bufferSize)
 
 int main(int argn, char** argv) {
   PrintfLogger logger;
-  logger.setLevel(LogLevel::Verbose);//Error);
+  logger.setLevel(LogLevel::Info);
   ILogger::Set(&logger);
 
   //return main1(argn, argv);
   Encoder2::EncoderMain e;
-  e.run(argn, argv);
+  return e.run(argn, argv) ? 0 : 1;
 }

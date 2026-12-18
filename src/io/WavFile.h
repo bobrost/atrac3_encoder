@@ -35,6 +35,10 @@ bool isCdQualityWavFile(const WavFileInfo& wavInfo);
 
 std::vector<uint8_t> createWavFileHeaders(const WavFileInfo& info, uint32_t audioDataPayloadSize);
 
+// Convert a float sample in the signed 16-bit range (+/-32768) to int16, rounding to the nearest
+// value and clamping to [-32768, 32767] so out-of-range peaks clip instead of wrapping around.
+int16_t float16ToInt16Sample(float v);
+
 bool writeWavFileWithDataChunk(const std::string& filename,
   WavFileInfo info, const std::vector<uint8_t>& dataChunk);
 

@@ -1,4 +1,5 @@
 #include "WavFile.h"
+#include <cmath>
 #include "IO.h"
 #include "util/Logging.h"
 #include "util/MathUtil.h"
@@ -514,8 +515,8 @@ bool WavWriter::appendFloat16StereoNonInterleaved(const float* left, const float
     _temp.resize(n);
   }
   for (size_t i=0; i<numSamplesPerChannel; ++i) {
-    _temp[i*2] = static_cast<int16_t>(left[i]);
-    _temp[i*2+1] = static_cast<int16_t>(right[i]);
+    _temp[i*2] = float16ToInt16Sample(left[i]);
+    _temp[i*2+1] = float16ToInt16Sample(right[i]);
   }
   appendSigned16(_temp.data(), numSamplesPerChannel);
   return true;
@@ -547,6 +548,17 @@ void WavWriter::close() {
   _file.rewrite(12+8+16+4, buf, 4);
   _file.close();
  }
+
+int16_t float16ToInt16Sample(float v) {
+  float rounded = std::round(v);
+  if (!(rounded > -32768.0f)) { // also maps NaN to -32768
+    return -32768;
+  }
+  if (rounded > 32767.0f) {
+    return 32767;
+  }
+  return static_cast<int16_t>(rounded);
+}
 
 int16_t WavWriter::normalizedToSigned(float v) const {
     int i = static_cast<int>(v * 32768.0f);

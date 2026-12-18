@@ -3,7 +3,7 @@
 #include "io/WavFile.h"
 #include "io/Bitstream.h"
 #include "atrac/AtracConstants.h"
-#include "atrac/AtracRender.h"
+#include "atrac/Lp2Decoding.h"
 #include "util/Logging.h"
 #include "util/MathUtil.h"
 #include "util/CommandLineOptionsParser.h"
@@ -45,45 +45,21 @@ int runDecoder(const DecoderOptions& options) {
     return -1;
   }
 
+  LogInfo(kLogCategory, "Start decoding ATRAC3 data (%d bytes)", (int)atracData.size());
+  std::vector<FloatArray> channels;
+  if (!Atrac3Decoding::decodeLp2Stereo(atracData, channels)) {
+    LogError(kLogCategory, "Unable to decode ATRAC3 data");
+    return -1;
+  }
+  const size_t numOutputSamplesPerChannel = channels[0].size();
+
   WavWriter wavWriter;
   if (!wavWriter.open(options.outputFilename, true, 44100)) {
     LogError(kLogCategory, "Could not open output WAV file: %s", options.outputFilename.c_str());
     return -1;
   }
-  LogInfo(kLogCategory, "Start output WAV file: %s", options.outputFilename.c_str());
-  LogInfo(kLogCategory, "Start decoding ATRAC3 data (%d bytes)", (int)atracData.size());
-
-  Atrac3Frame::Parser parser;
-  Atrac3Render::ChannelRenderState leftChannel, rightChannel;
-  int numStereoBlocks = static_cast<int>(atracData.size()) / Atrac3::kLP2BytesPerStereoBlock;
-
-  //numStereoBlocks = 44 * 30; // shorter clip for testing
-  size_t numOutputSamplesPerChannel = 0;
-  for (int blockIndex = 0; blockIndex < numStereoBlocks; ++blockIndex) {
-    // Left channel
-    int leftOffset = blockIndex * Atrac3::kLP2BytesPerStereoBlock;
-    BitstreamReader leftBitstream(&atracData[leftOffset], Atrac3::kLP2BytesPerSoundUnitChannel);
-    Atrac3Frame::SoundUnit leftSoundUnit;
-    parser.parseSoundUnit(leftBitstream, leftSoundUnit);
-    Atrac3Render::renderSoundUnit(leftChannel, leftSoundUnit);
-
-    // Right channel
-    int rightOffset = leftOffset + Atrac3::kLP2BytesPerSoundUnitChannel;
-    BitstreamReader rightBitstream(&atracData[rightOffset], Atrac3::kLP2BytesPerSoundUnitChannel);
-    Atrac3Frame::SoundUnit rightSoundUnit;
-    parser.parseSoundUnit(rightBitstream, rightSoundUnit);
-    Atrac3Render::renderSoundUnit(rightChannel, rightSoundUnit);
-
-    // Append the interleaved stereo audio data to the output file
-    wavWriter.appendFloat16StereoNonInterleaved(leftChannel.outputPcm, rightChannel.outputPcm);
-    numOutputSamplesPerChannel += leftChannel.outputPcm.size();
-    leftChannel.outputPcm.clear();
-    rightChannel.outputPcm.clear();
-
-    if (blockIndex == numStereoBlocks-1 || blockIndex % 20 == 0) {
-      LogVerbose(kLogCategory, "Decoded frame %d / %d", blockIndex, numStereoBlocks);
-    }
-  }
+  LogInfo(kLogCategory, "Writing output WAV file: %s", options.outputFilename.c_str());
+  wavWriter.appendFloat16StereoNonInterleaved(channels[0], channels[1]);
   wavWriter.close();
 
   int durationSeconds = static_cast<int>(numOutputSamplesPerChannel / 44100);
@@ -107,7 +83,7 @@ int main(int argn, char** argv) {
   optionsParser.add({"-i","--input"}, options.inputFilename, "Select the filename for the input file (a .wav file in ATRAC3 LP2 format)");
   optionsParser.add({"-o","--output"}, options.outputFilename, "Select the output .wav file to write");
   optionsParser.add({"-q","--quiet"}, [&](){options.logLevel = LogLevel::None;}, "No logging");
-  optionsParser.add({"--info"}, [&](){options.logLevel = LogLevel::None;}, "Info level logging (default)");
+  optionsParser.add({"--info"}, [&](){options.logLevel = LogLevel::Info;}, "Info level logging (default)");
   optionsParser.add({"-v","--verbose"}, [&](){options.logLevel = LogLevel::Verbose;}, "Verbose logging");
   optionsParser.add({"-d","--debug"}, [&](){options.logLevel = LogLevel::Debug;}, "Debug level logging (all log messages)");
   if (argn == 1 || !optionsParser.parse(argn, argv)) {

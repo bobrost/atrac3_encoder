@@ -96,6 +96,10 @@ namespace Encoder2 {
 
 
     ByteArray concatenateSoundUnits() const;
+    // Decode the encoded payload in memory, compare it against the source audio, and log the
+    // perceptual error (also writing JSON detail if requested by the options)
+    // @return Whether the measurement succeeded
+    bool measureEncodedQuality(const MultichannelAudioBuffer& source, const ByteArray& atracPayload) const;
     // Write the left and right output blocks to a WAV file (with proper zero-padding per block)
     // TODO: output to a stream
     bool writeOutputWavFile(const std::string& filename, const ByteArray& wavAudioDataPayload) const;

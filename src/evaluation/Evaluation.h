@@ -83,6 +83,26 @@ namespace Evaluation {
     const PerceptualComparisonOptions& options,
     PerceptualComparisonResult& result);
 
+  // Compare lossless source audio against lossy encoded audio already in memory. This is the
+  // core of perceptuallyCompareWavFiles, usable without writing either signal to disk.
+  // @param sourceChannels Lossless (reference) samples per channel, in the signed 16-bit range
+  //   (+/-32768), as readWavFile produces
+  // @param encodedChannels Lossy (encoded) samples per channel, same range and channel count
+  // @param sampleRate Sample rate in Hz shared by both signals
+  // @param options Analysis frame size / overlap / calibration settings
+  // @param result Populated with per-frame and overall perceptual error results
+  // @return true on success, false if the options or inputs are invalid or incompatible
+  bool perceptuallyCompareAudio(
+    const std::vector<FloatArray>& sourceChannels,
+    const std::vector<FloatArray>& encodedChannels,
+    uint32_t sampleRate,
+    const PerceptualComparisonOptions& options,
+    PerceptualComparisonResult& result);
+
+  // Log a short summary of a comparison: the overall score, plus the median, 95th percentile
+  // and worst analysis frames (with time), so problem areas are easy to find.
+  void logComparisonSummary(const PerceptualComparisonResult& result, const char* logCategory);
+
   // Write a comparison result out as JSON, for inspection with an external tool (e.g.
   // tools/wav_compare_viewer.html). Requires the result to have been computed with
   // PerceptualComparisonOptions::storePerBinSpectrums = true, otherwise the per-frame

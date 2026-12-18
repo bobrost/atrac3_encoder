@@ -11,6 +11,8 @@
 
 #include "atrac/AtracFrame.h"
 #include "atrac/AtracRender.h"
+#include "atrac/Lp2Decoding.h"
+#include "evaluation/Evaluation.h"
 
 namespace Encoder2 {
 
@@ -19,9 +21,16 @@ namespace Encoder2 {
   bool EncoderMain::parseCommandLineOptions(EncoderOptions& options, int argn, char** argv) {
     CommandLineOptionsParser optionsParser;
     optionsParser.add({"-i","--input"}, options.inputFilename, "Select the input filename (a .wav file in uncompressed PCM format)");
-    optionsParser.add({"-o","--output"}, options.outputFilename, "Select the output filename (a .wav file in ATRAC3 LP2 format)");
+    optionsParser.add({"-o","--output"}, options.outputFilename,
+      "Select the output filename (a .wav file in ATRAC3 LP2 format). Defaults to output_lp2.wav, "
+      "or to no output file when measuring");
+    optionsParser.add({"-m","--measure"}, [&](){options.measure = true;},
+      "Decode the encoded result in memory and report its perceptual error against the input");
+    optionsParser.add({"--measure-json"}, options.measureJsonFilename,
+      "Measure (as --measure), and write full per-frame measurement data as JSON to this file "
+      "(viewable with tools/wav_compare_viewer.html)");
     optionsParser.add({"-q","--quiet"}, [&](){options.logLevel = LogLevel::None;}, "No logging");
-    optionsParser.add({"--info"}, [&](){options.logLevel = LogLevel::None;}, "Info level logging (default)");
+    optionsParser.add({"--info"}, [&](){options.logLevel = LogLevel::Info;}, "Info level logging (default)");
     optionsParser.add({"-v","--verbose"}, [&](){options.logLevel = LogLevel::Verbose;}, "Verbose logging");
     optionsParser.add({"-d","--debug"}, [&](){options.logLevel = LogLevel::Debug;}, "Debug level logging (all log messages)");
     optionsParser.add({"--skip-encoding"}, [&](){options.skipEncoding = true;}, "Load the input file, but do not do any encoding");
@@ -36,10 +45,19 @@ namespace Encoder2 {
 
   bool EncoderMain::run(int argn, char** argv) {
     _options.inputFilename = "data_local/bjork_play_dead_pcm.wav";
-    _options.outputFilename = "output_lp2.wav";
     // Get the configuration
     if (!parseCommandLineOptions(_options, argn, argv)) {
       return false;
+    }
+    if (ILogger* logger = ILogger::Get()) {
+      logger->setLevel(_options.logLevel);
+    }
+    if (!_options.measureJsonFilename.empty()) {
+      _options.measure = true;
+    }
+    // Only write an output file when measuring if one was explicitly requested
+    if (_options.outputFilename.empty() && !_options.measure) {
+      _options.outputFilename = "output_lp2.wav";
     }
 
     Atrac3::Atrac3Constants constants;
@@ -89,11 +107,51 @@ namespace Encoder2 {
     LogInfo(kLogCategory, "Encoded %0.02f seconds audio in %0.02f seconds (%0.02fx speedup)",
       audioDuration, encodingDuration, audioDuration / encodingDuration);
     
-    if (!writeOutputWavFile(_options.outputFilename, concatenateSoundUnits())) {
-      LogError(kLogCategory, "Unable to write output WAV file: %s", _options.outputFilename.c_str());
+    const ByteArray atracPayload = concatenateSoundUnits();
+    if (!_options.outputFilename.empty()) {
+      if (!writeOutputWavFile(_options.outputFilename, atracPayload)) {
+        LogError(kLogCategory, "Unable to write output WAV file: %s", _options.outputFilename.c_str());
+        return false;
+      }
+      LogInfo(kLogCategory, "Wrote output WAV file: %s", _options.outputFilename.c_str());
+    }
+
+    if (_options.measure && !measureEncodedQuality(pcm, atracPayload)) {
       return false;
     }
-    LogVerbose(kLogCategory, "Successfully wrote output WAV file: %s", _options.outputFilename.c_str());
+    return true;
+  }
+
+  bool EncoderMain::measureEncodedQuality(const MultichannelAudioBuffer& source, const ByteArray& atracPayload) const {
+    // Decode exactly as the decoder tool would, including rounding to 16-bit WAV sample values,
+    // so the score matches what decoding the output file and running the compare tool reports
+    std::vector<FloatArray> decoded;
+    if (!Atrac3Decoding::decodeLp2Stereo(atracPayload, decoded)) {
+      LogError(kLogCategory, "Unable to decode the encoded audio for measurement");
+      return false;
+    }
+    for (FloatArray& channel : decoded) {
+      Atrac3Decoding::quantizeToInt16Range(channel);
+    }
+
+    Evaluation::PerceptualComparisonOptions comparisonOptions;
+    comparisonOptions.storePerBinSpectrums = !_options.measureJsonFilename.empty();
+    Evaluation::PerceptualComparisonResult result;
+    Stopwatch stopwatch;
+    if (!Evaluation::perceptuallyCompareAudio(source.samples, decoded, 44100, comparisonOptions, result)) {
+      LogError(kLogCategory, "Unable to measure the encoded audio");
+      return false;
+    }
+    LogVerbose(kLogCategory, "Measured in %0.02f seconds", stopwatch.getElapsedSeconds());
+    Evaluation::logComparisonSummary(result, kLogCategory);
+
+    if (!_options.measureJsonFilename.empty()) {
+      if (!Evaluation::writeComparisonResultJson(result, _options.measureJsonFilename)) {
+        LogError(kLogCategory, "Unable to write measurement JSON: %s", _options.measureJsonFilename.c_str());
+        return false;
+      }
+      LogInfo(kLogCategory, "Wrote measurement JSON: %s", _options.measureJsonFilename.c_str());
+    }
     return true;
   }
 
