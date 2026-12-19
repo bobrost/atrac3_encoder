@@ -18,9 +18,9 @@ export const PRIMARY_METRIC = METRICS[0];
 // Variants of this encoder
 export const OUR_ENCODERS = [
   { id: "ours_constant", name: "This encoder: constant bits, no masking", args: ["--constant-bits"] },
-  { id: "ours_ath", name: "This encoder: bit allocation, absolute threshold only", args: ["--model", "ath"] },
-  { id: "ours_masking", name: "This encoder: bit allocation, masking (default)", args: [] },
-  { id: "ours_nmr", name: "This encoder: 2-bit floor, then worst noise-to-mask first", args: ["--allocation", "nmr"] },
+  { id: "ours_ath", name: "This encoder: bit allocation, absolute threshold only", args: ["--model", "ath", "--allocation", "sum"] },
+  { id: "ours_masking", name: "This encoder: masking, minimize summed error", args: ["--allocation", "sum"] },
+  { id: "ours_nmr", name: "This encoder: masking, 2-bit floor, then worst noise-to-mask first (default)", args: [] },
 ];
 
 // Reference encodings, relative to the data directory. kind "atrac" is an ATRAC3 LP2 file

@@ -44,32 +44,45 @@ namespace EncodingAlgorithms {
     return n-1;
   }
 
-  // Note: Not for tables 0 or 1, since those are special case (empty table, or [-1,0,1] paired indirection)
-  bool calculateMantissas(
-    const ICodingTable& table,
-    const float* values, int startOffset, int numValues,
-    float valuesScaleFactor,
-    std::vector<Mantissa>& result) {
-
-    //const float inverseQuantization = table.getInverseQuantization();
-    // The output scale converts from integer mantissa values to the output PCM values.
-    // Since a mantissa is a fraction of the quantization range, multiplying by inverseQuantization
-    // gets it into roughly 0-1 normalized range. The lookup of the scaleFactorIndex then
-    // scales that fraction to get the output amplitude.
-    const float outputScale = valuesScaleFactor * table.getInverseQuantization();
-    result.resize(numValues);
-    for (int i=0; i<numValues; ++i) {
-      float value = values[startOffset + i] / outputScale;
-      ICodingTable::Entry e = table.encodeWithRounding(value);
-      // TODO: return false if failed to encode?
-      result[i] = {
-        .numBits = e.numBits,
-        .bitCode = e.bitCode,
-        .value = e.value,
-        .scaledValue = static_cast<float>(e.value) * outputScale,
-      };
+  void preserveQuantizedEnergy(const float* targets, int* quantized, int numValues, int maxMagnitude) {
+    // Values whose fractional part lies within 0.25 of the halfway point could reasonably round
+    // either way: those are the candidates, closest to halfway first
+    double targetEnergy = 0.0, quantizedEnergy = 0.0;
+    std::vector<std::pair<float, int>> candidates;
+    for (int i = 0; i < numValues; ++i) {
+      const float magnitude = std::fabs(targets[i]);
+      targetEnergy += static_cast<double>(magnitude) * magnitude;
+      quantizedEnergy += static_cast<double>(quantized[i]) * quantized[i];
+      const float distanceFromHalf = std::fabs(magnitude - std::floor(magnitude) - 0.5f);
+      if (distanceFromHalf < 0.25f) {
+        candidates.push_back({distanceFromHalf, i});
+      }
     }
-    return true;
+    std::sort(candidates.begin(), candidates.end());
+
+    // Too little energy: round candidates that went toward zero away from it instead. Too much:
+    // round candidates that went away from zero toward it. Keep each change that brings the
+    // quantized energy closer to the target
+    const bool isTooQuiet = quantizedEnergy < targetEnergy;
+    for (const auto& candidate : candidates) {
+      const int i = candidate.second;
+      const int current = quantized[i];
+      const float magnitude = std::fabs(targets[i]);
+      int changed = current;
+      if (isTooQuiet && std::abs(current) < magnitude && std::abs(current) < maxMagnitude) {
+        changed = (targets[i] >= 0.0f) ? current + 1 : current - 1;
+      } else if (!isTooQuiet && std::abs(current) > magnitude) {
+        changed = (current > 0) ? current - 1 : current + 1;
+      } else {
+        continue;
+      }
+      const double newEnergy = quantizedEnergy - static_cast<double>(current) * current +
+        static_cast<double>(changed) * changed;
+      if (std::fabs(newEnergy - targetEnergy) < std::fabs(quantizedEnergy - targetEnergy)) {
+        quantized[i] = changed;
+        quantizedEnergy = newEnergy;
+      }
+    }
   }
 
   bool encodeMantissas(
@@ -79,7 +92,8 @@ namespace EncodingAlgorithms {
       CodingMode codingMode,
       int scaleFactorIndex,
       int codingTableIndex,
-      std::vector<Mantissa>& result) {
+      std::vector<Mantissa>& result,
+      bool preserveEnergy) {
 
     // Note: For tonal components, codingTableIndex >= 2, because table 0 is empty, and
     // the indirection table is only useful for spectral noise due to its [-1,0,1] resolution)
@@ -90,48 +104,62 @@ namespace EncodingAlgorithms {
       return true;
     }
 
-    const float scaleFactor = atracConstants.getScaleFactor(scaleFactorIndex);
-
-    // The VLC table 1 uses indirection to convert a single encoded index into an
-    // ordered pair from the [-1,0,1] value set. The result has one mantissa per value: the first
-    // of each pair carries the shared code, and the second has a 0-bit (empty) code.
-    if (codingTableIndex == 1 && codingMode == CodingMode::VariableLength) {
-      // It must be an even number of values
-      if (numValues % 2 != 0) return false;
-      const float outputScale = scaleFactor * atracConstants.inverseQuantization[1];
-      auto quantize = [&](float v) {
-        return std::clamp(static_cast<int>(std::roundf(v / outputScale)), -1, 1);
-      };
-      result.resize(numValues);
-      for (int i=0; i<numValues; i+=2) {
-        int v1 = quantize(values[startOffset+i]);
-        int v2 = quantize(values[startOffset+i+1]);
-        ICodingTable::Entry e = encodingConstants.vlcIndirection.encodePair(v1, v2);
-        result[i] = {
-          .numBits=e.numBits,
-          .bitCode=e.bitCode,
-          .value=v1,
-          .scaledValue = static_cast<float>(v1) * outputScale,
-        };
-        result[i+1] = {
-          .numBits=0,
-          .bitCode=0,
-          .value=v2,
-          .scaledValue = static_cast<float>(v2) * outputScale,
-        };
+    // The VLC table 1 uses indirection to convert a single encoded index into an ordered pair
+    // from the [-1,0,1] value set, so it needs an even number of values
+    const bool isPairTable = (codingTableIndex == 1 && codingMode == CodingMode::VariableLength);
+    if (isPairTable && numValues % 2 != 0) {
+      return false;
+    }
+    const ICodingTable* table = nullptr;
+    if (!isPairTable) {
+      if (codingMode == CodingMode::VariableLength) {
+        table = &encodingConstants.vlcTables[codingTableIndex];
+      } else if (codingMode == CodingMode::ConstantLength) {
+        table = &encodingConstants.clcTables[codingTableIndex];
+      } else {
+        return false;
       }
-      return true;
+    }
+    const int minValue = isPairTable ? -1 : table->getMin();
+    const int maxValue = isPairTable ? 1 : table->getMax();
+
+    // The output scale converts from integer mantissa values to spectrum values. Since a
+    // mantissa is a fraction of the quantization range, multiplying by inverseQuantization gets
+    // it into roughly 0-1 normalized range, and the scale factor scales that to the block's level
+    const float inverseQuantization = isPairTable ?
+      atracConstants.inverseQuantization[1] : table->getInverseQuantization();
+    const float outputScale = atracConstants.getScaleFactor(scaleFactorIndex) * inverseQuantization;
+
+    // Quantize: each value in mantissa units, rounded to the nearest valid mantissa
+    std::vector<float> targets(numValues);
+    std::vector<int> quantized(numValues);
+    for (int i = 0; i < numValues; ++i) {
+      targets[i] = values[startOffset + i] / outputScale;
+      quantized[i] = std::clamp(static_cast<int>(std::lround(targets[i])), minValue, maxValue);
+    }
+    if (preserveEnergy) {
+      preserveQuantizedEnergy(targets.data(), quantized.data(), numValues, std::min(-minValue, maxValue));
     }
 
-    // Otherwise, split by standard VLC or CLC coding
-    if (codingMode == CodingMode::VariableLength) {
-      const ICodingTable& table = encodingConstants.vlcTables[codingTableIndex];
-      return calculateMantissas(table, values, startOffset, numValues, scaleFactor, result);
-    } else if (codingMode == CodingMode::ConstantLength) {
-      const ICodingTable& table = encodingConstants.clcTables[codingTableIndex];
-      return calculateMantissas(table, values, startOffset, numValues, scaleFactor, result);
+    // Encode. For the pair table, the first value of each pair carries the shared code, and the
+    // second has a 0-bit (empty) code
+    result.resize(numValues);
+    for (int i = 0; i < numValues; ++i) {
+      ICodingTable::Entry e;
+      if (isPairTable) {
+        e = (i % 2 == 0) ? encodingConstants.vlcIndirection.encodePair(quantized[i], quantized[i + 1]) :
+          ICodingTable::Entry{};
+      } else {
+        e = table->encode(quantized[i]);
+      }
+      result[i] = {
+        .numBits = isPairTable && (i % 2 == 1) ? 0 : e.numBits,
+        .bitCode = isPairTable && (i % 2 == 1) ? 0 : e.bitCode,
+        .value = quantized[i],
+        .scaledValue = static_cast<float>(quantized[i]) * outputScale,
+      };
     }
-    return false;
+    return true;
   }
 
   float calculatePerceptualErrorCost(
@@ -408,8 +436,16 @@ namespace EncodingAlgorithms {
       }
     }
 
+    auto preserveEnergy = [&](int block) {
+      return allocationOptions.preserveEnergyFromBlock >= 0 && block >= allocationOptions.preserveEnergyFromBlock;
+    };
+
+    const bool useNoiseToMask = allocationOptions.rule == AllocationRule::WorstNoiseToMask;
+    const int kNumScaleFactors = static_cast<int>(atracConstants.scaleFactors.size());
     AllocationResult best;
     CodingMode bestMode = CodingMode::VariableLength;
+    // The chosen coding mode's options, for the scale factor each chosen table was measured with
+    std::array<std::array<BlockOption, kNumTables>, kNumBlocks> bestOptions;
     for (CodingMode mode : {CodingMode::VariableLength, CodingMode::ConstantLength}) {
       // Measure every block and table option for this coding mode
       std::array<std::array<BlockOption, kNumTables>, kNumBlocks> options;
@@ -431,23 +467,53 @@ namespace EncodingAlgorithms {
         unencoded.isValid = true;
         unencoded.cost = optionCost(0, noMantissas);
         unencoded.noiseToMaskDb = calculateNoiseToMaskDb(spectrum, start, size, noMantissas, thresholds);
-        for (int t = 1; t < kNumTables; ++t) {
-          if (mode == CodingMode::ConstantLength && t == 1) {
-            continue; // CLC doesn't use table 1
-          }
+        // Encode this block with one table and scale factor, and measure the result
+        auto measureOption = [&](int table, int scaleFactor, BlockOption& o) {
           if (!encodeMantissas(atracConstants, constants, spectrum, start, size,
-              mode, scaleFactorIndex, t, mantissas)) {
-            continue;
+              mode, scaleFactor, table, mantissas, preserveEnergy(b))) {
+            return false;
           }
-          BlockOption& o = options[b][t];
           o.isValid = true;
-          o.scaleFactorIndex = scaleFactorIndex;
+          o.scaleFactorIndex = scaleFactor;
           o.bits = kScaleFactorBits;
           for (const Mantissa& m : mantissas) {
             o.bits += m.numBits;
           }
-          o.cost = optionCost(t, mantissas);
+          o.cost = optionCost(table, mantissas);
           o.noiseToMaskDb = calculateNoiseToMaskDb(spectrum, start, size, mantissas, thresholds);
+          return true;
+        };
+        // Better quality by the allocation rule's own measure, or equal quality in fewer bits
+        auto isBetter = [&](const BlockOption& candidate, const BlockOption& current) {
+          const float candidateError = useNoiseToMask ? candidate.noiseToMaskDb : candidate.cost;
+          const float currentError = useNoiseToMask ? current.noiseToMaskDb : current.cost;
+          return candidateError < currentError ||
+            (candidateError == currentError && candidate.bits < current.bits);
+        };
+        for (int t = 1; t < kNumTables; ++t) {
+          if (mode == CodingMode::ConstantLength && t == 1) {
+            continue; // CLC doesn't use table 1
+          }
+          BlockOption o;
+          if (!measureOption(t, scaleFactorIndex, o)) {
+            continue;
+          }
+          // Search larger scale factors, starting from the smallest one that holds the block's peak.
+          // A larger one coarsens the quantization, but can round the values more favorably or code
+          // them in fewer bits. Keep stepping up while that improves the block, and stop at the first
+          // step that doesn't. Smaller scale factors aren't tried: they clip the block's loudest
+          // values, and although that can lower the measured noise, on PEAQ it sounded much worse
+          // (mean ODG -2.11 against -1.69 with no search)
+          if (allocationOptions.searchScaleFactors) {
+            BlockOption candidate;
+            for (int s = o.scaleFactorIndex + 1; s < kNumScaleFactors; ++s) {
+              if (!measureOption(t, s, candidate) || !isBetter(candidate, o)) {
+                break;
+              }
+              o = candidate;
+            }
+          }
+          options[b][t] = o;
         }
       }
       AllocationResult r;
@@ -468,6 +534,7 @@ namespace EncodingAlgorithms {
           (r.totalCost == best.totalCost && r.totalBits < best.totalBits))) {
         best = r;
         bestMode = mode;
+        bestOptions = options;
       }
     }
     if (!best.isValid) {
@@ -490,11 +557,10 @@ namespace EncodingAlgorithms {
         block.values.clear();
         continue;
       }
-      block.scaleFactorIndex = selectScaleFactorIndex(atracConstants,
-        getAbsMax(spectrum, block.bfuStartFrequency, block.bfuNumFrequencies));
+      block.scaleFactorIndex = bestOptions[b][block.tableSelector].scaleFactorIndex;
       if (!encodeMantissas(atracConstants, constants, spectrum,
           block.bfuStartFrequency, block.bfuNumFrequencies,
-          bestMode, block.scaleFactorIndex, block.tableSelector, block.values)) {
+          bestMode, block.scaleFactorIndex, block.tableSelector, block.values, preserveEnergy(b))) {
         return false;
       }
     }

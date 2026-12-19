@@ -16,11 +16,13 @@ Encoder options worth knowing (see `./encoder --help`):
 | `--model ath\|masking` | Thresholds for bit allocation: masking by the signal (default), or the absolute threshold of hearing only |
 | `--measure-model ath\|masking` | Thresholds for `--measure` (default `masking`), kept separate so different encodings get scored the same way |
 | `--constant-bits` | Skip bit allocation and use one quantization table for every spectral block |
-| `--allocation sum\|nmr` | Bit allocation rule: minimize the summed perceptual error (default), or give every audible block a floor precision and then refine the block with the worst noise-to-mask ratio |
-| `--floor-bits <n>` | With `--allocation nmr`: the floor precision in bits per value (default 2, which is table 1; 0 for none) |
+| `--allocation nmr\|sum` | Bit allocation rule: give every audible block a floor precision, then refine the block with the worst noise-to-mask ratio (NMR: how far the coding noise rises above the masking threshold) (default); or minimize the summed perceptual error |
+| `--floor-bits <n>` | With the `nmr` allocation: the floor precision in bits per value (default 2, which is table 1; 0 for none) |
 | `--post-masking-decay <dB/ms>` | How fast masking falls after a sound ends (default 0.3; 0 turns post-masking off) |
 | `--level-error-weight <w>` | How strongly bit allocation keeps each block's decoded level near the source's, which reduces flutter (default 1; 0 turns it off) |
 | `--table-change-penalty <c>` | Cost of changing a block's quantization table from the previous frame (default 0, off) |
+| `--preserve-energy-from <b>` | Round each block's values so its quantized energy matches the original's, from block `b` (0-31) up (default 0, every block; -1 for plain rounding) |
+| `--no-scale-factor-search` | Use the smallest scale factor that holds each block's peak, instead of also trying larger ones while they measure better |
 | `--level-dependent-spreading` | Masking model: louder sounds mask further up in frequency, using Terhardt's level-dependent slope (default off: it didn't improve the benchmark) |
 | `--full-scale-db-spl <dB>` | Assumed playback loudness of a full-scale sine wave (default 96 dB SPL) |
 

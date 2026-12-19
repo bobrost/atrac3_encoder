@@ -178,6 +178,93 @@ Still to try within this approach:
 - The upgrade order: best noise-to-mask reduction per bit, instead of worst block first.
 - A floor that stops at a chosen bandwidth.
 
+### 1b. Energy-preserving rounding (implemented, `--preserve-energy-from`)
+
+From atracdenc: after rounding a block's values, values within 0.25 of halfway between two
+mantissas are rounded the other way, closest to halfway first, whenever that brings the block's
+quantized energy closer to the original's. Coarse tables round many small values to zero, so
+plain rounding loses energy. atracdenc does this from block 19 (about 4.8 kHz) up, and instead
+gives the lowest 10 blocks an extra table step when their energy is off by more than -30%/+20%.
+
+PEAQ, 18 clips (atracdenc: -1.42):
+
+| Variant                     | Mean ODG | Worst clip | Clips improved |
+|-----------------------------|---------:|-----------:|---------------:|
+| sum (default), plain        |    -1.91 |      -2.47 |                |
+| sum, from block 19          |    -1.85 |      -2.39 |       17 of 18 |
+| sum, from block 0           |    -1.79 |      -2.32 |       18 of 18 |
+| nmr (2-bit floor), plain    |    -1.83 |      -2.57 |                |
+| nmr, from block 19          |    -1.76 |      -2.43 |       18 of 18 |
+| nmr, from block 0           |    -1.69 |      -2.63 |       16 of 18 |
+
+- It's the largest single gain so far (0.12 to 0.13 from every block), costs no bits, and helps
+  nearly every clip; the biggest gains are on Alanis Morissette, Pixies, Tool and Metallica.
+- nmr from block 0 has the best mean but slips on the two quietest, most tonal clips (Chant -0.15,
+  Weber -0.09), which the sum rule doesn't.
+- **The benchmark's PEAQ-style measures barely moved** (error 1.26 to 1.26, distorted frames 60.8%
+  to 60.5%). They compare magnitude spectra frame by frame, so they don't see what this fixes: lost
+  energy and level wobble, which PEAQ hears through its noise loudness and modulation measures.
+  Confirm changes like this with PEAQ itself.
+- **Now the default for every block** (`--preserve-energy-from -1` restores plain rounding). The
+  full benchmark rerun reproduced the numbers above: sum -1.79, nmr -1.69, atracdenc -1.42.
+- **nmr is now the default allocation** (`--allocation sum` for the other rule).
+
+With energy preservation on, two follow-up checks:
+
+| Variant                                        | Mean ODG | Worst clip |
+|------------------------------------------------|---------:|-----------:|
+| nmr, 2-bit floor (table 1)                     |    -1.69 |      -2.63 |
+| nmr, no floor                                  |    -1.84 |      -2.60 |
+| nmr, 3-bit floor (table 3)                     |    -1.97 |      -2.63 |
+| sum, allocating against the `peaq` mask model  |    -1.95 |      -3.16 |
+| nmr, allocating against the `peaq` mask model  |    -2.25 |      -2.98 |
+
+- The 2-bit floor stays. A "1-bit" floor isn't available: the coarsest table (-1, 0, +1) costs 2
+  bits per value with constant-length codes (about 1 to 1.5 with variable-length codes), so a 1-bit
+  setting selects no floor at all.
+- Allocating against the same mask the benchmark measures with improved the benchmark's error
+  (sum 1.26 to 0.49 dB) but made PEAQ worse, with much more bass flutter (1.38 dB below 500 Hz).
+  This shows the overfitting risk directly: keep the encoder's model and the measuring model separate.
+
+### 1c. Scale factor search (implemented, on by default; `--no-scale-factor-search` turns it off)
+
+Each block used to take the smallest scale factor that holds its peak. Now, for each block and
+table, the allocation also measures the next scale factors up (each step is 2 dB), and keeps
+stepping while the block improves by the allocation rule's own measure (noise-to-mask for `nmr`,
+summed error for `sum`), or keeps the same quality in fewer bits. The allocator then chooses tables
+from those improved options.
+
+PEAQ, 18 clips, energy preservation on (atracdenc: -1.42):
+
+| Variant                                      | Mean ODG | Worst clip | Clips improved |
+|----------------------------------------------|---------:|-----------:|---------------:|
+| nmr, no search                               |    -1.69 |      -2.63 |                |
+| nmr, search both ways until no improvement   |    -2.11 |      -2.81 |        3 of 18 |
+| nmr, search up, and at most one step down    |    -1.84 |      -2.56 |        3 of 18 |
+| **nmr, search up only (default)**            |**-1.66** |  **-2.49** |   **16 of 18** |
+| sum, no search                               |    -1.79 |      -2.32 |                |
+| sum, search both ways                        |    -1.93 |      -2.49 |        0 of 18 |
+| sum, search up only                          |    -1.78 |      -2.26 |       13 of 18 |
+
+- **Searching down sounds much worse.** Left free, the search stepped down in about 40% of all
+  blocks (60% of table 1 blocks), some by 3 or more steps: a smaller scale factor clips the block's
+  loudest values so the quieter ones quantize more finely. The mean noise-to-mask over a block's
+  frequencies rewards that, but it flattens the strongest peaks, which PEAQ hears clearly. So our
+  per-block measures shouldn't be allowed to trade peak accuracy for average accuracy.
+- Searching up is a small, consistent gain, and also improves the worst clip. Encoding takes about
+  as long as before (well under real time).
+
+### 1d. Idea: search scale factor, table and bits jointly in the allocation loop
+
+Extend 1c: instead of fixing each block's scale factor per table before allocating, encode each
+block with a range of scale factors and tables, and give the allocator every resulting option, each
+with its bit cost and quality. The allocation loop then chooses among all of them, so a step can
+mean "same table, larger scale factor, fewer bits" as well as "finer table". For each block, prune
+the options to the convex hull of quality against bits (drop any option that another beats on both),
+so the loop stays fast. Lessons from 1c apply: measure quality in a way that doesn't reward
+clipping peaks (for example, add a cost for clipped values, or rate the peak frequencies
+separately), and confirm with PEAQ rather than the proxy.
+
 ### 2. A safety margin below the threshold
 
 Only matters for `--allocation sum`: the worst-first rule spends every bit anyway, and lowering all

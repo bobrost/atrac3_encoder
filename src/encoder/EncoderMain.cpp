@@ -28,6 +28,7 @@ namespace Encoder {
   bool EncoderMain::parseCommandLineOptions(EncoderOptions& options, int argn, char** argv) {
     std::string fullScaleDbSpl, modelName, measurementModelName;
     std::string levelErrorWeight, tableChangePenalty, postMaskingDecay, allocationName, floorBits;
+    std::string preserveEnergyFrom;
     CommandLineOptionsParser optionsParser;
     optionsParser.add({"-i","--input"}, options.inputFilename, "Select the input filename (a .wav file in uncompressed PCM format)");
     optionsParser.add({"-o","--output"}, options.outputFilename,
@@ -46,10 +47,14 @@ namespace Encoder {
     optionsParser.add({"--measure-model"}, measurementModelName,
       "Perceptual thresholds for measuring the result: 'masking' (default), 'peaq' or 'ath'");
     optionsParser.add({"--allocation"}, allocationName,
-      "Bit allocation rule: 'sum' (default; minimize the summed perceptual error) or 'nmr' (a floor for "
-      "every audible block, then refine the block with the worst noise-to-mask ratio)");
+      "Bit allocation rule: 'nmr' (default; a floor for every audible block, then refine the block with "
+      "the worst noise-to-mask ratio) or 'sum' (minimize the summed perceptual error)");
     optionsParser.add({"--floor-bits"}, floorBits,
-      "With --allocation nmr: the floor precision for every audible block, in bits per value (default 2; 0 for none)");
+      "With the 'nmr' allocation: the floor precision for every audible block, in bits per value (default 2; 0 for none)");
+    optionsParser.add({"--preserve-energy-from"}, preserveEnergyFrom,
+      "Round each block's values to preserve its energy, from this block (0-31) up (default 0, every block; -1 for plain rounding)");
+    optionsParser.add({"--no-scale-factor-search"}, [&](){options.bitAllocation.searchScaleFactors = false;},
+      "Use the smallest scale factor that holds each block's peak, instead of trying larger ones while they measure better");
     optionsParser.add({"--level-error-weight"}, levelErrorWeight,
       "Bit allocation weight for keeping each block's decoded level close to the source's (default 1; 0 disables)");
     optionsParser.add({"--table-change-penalty"}, tableChangePenalty,
@@ -71,9 +76,11 @@ namespace Encoder {
       optionsParser.printHelp();
       return false;
     }
-    if (allocationName == "nmr") {
+    if (allocationName == "sum") {
+      options.bitAllocation.rule = EncodingAlgorithms::AllocationRule::SumOfSquares;
+    } else if (allocationName == "nmr") {
       options.bitAllocation.rule = EncodingAlgorithms::AllocationRule::WorstNoiseToMask;
-    } else if (!allocationName.empty() && allocationName != "sum") {
+    } else if (!allocationName.empty()) {
       LogError(kLogCategory, "Unknown --allocation rule: %s (use 'sum' or 'nmr')", allocationName.c_str());
       return false;
     }
@@ -82,6 +89,14 @@ namespace Encoder {
         options.bitAllocation.floorBitsPerValue = std::stoi(floorBits);
       } catch (const std::exception&) {
         LogError(kLogCategory, "Invalid --floor-bits value: %s", floorBits.c_str());
+        return false;
+      }
+    }
+    if (!preserveEnergyFrom.empty()) {
+      try {
+        options.bitAllocation.preserveEnergyFromBlock = std::stoi(preserveEnergyFrom);
+      } catch (const std::exception&) {
+        LogError(kLogCategory, "Invalid --preserve-energy-from value: %s", preserveEnergyFrom.c_str());
         return false;
       }
     }

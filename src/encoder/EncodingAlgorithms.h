@@ -25,6 +25,21 @@ namespace EncodingAlgorithms {
   // Select the lowest scale factor index that will fully encompass the given maximum absolute value
   int selectScaleFactorIndex(const Atrac3::Atrac3Constants& constants, float maxAbsValue);
 
+  // Energy-preserving rounding (after atracdenc): nudge a block's rounded mantissas so the block's
+  // quantized energy stays close to the original's. Coarse quantization rounds many small values
+  // to zero, losing energy, which is heard as dullness, holes in the spectrum, and level that
+  // wobbles from frame to frame. Values close to halfway between two mantissas (within 0.25) are
+  // the candidates, closest to halfway first: if the block came out too quiet, a candidate that
+  // rounded toward zero rounds away from it instead, and if too loud, the reverse, as long as each
+  // change brings the energy closer. Each value still moves by at most one step from its true value.
+  // @param targets Each value in mantissa units (before rounding)
+  // @param quantized Each value's rounded mantissa, adjusted in place
+  // @param maxMagnitude Largest mantissa magnitude the table can code
+  void preserveQuantizedEnergy(const float* targets, int* quantized, int numValues, int maxMagnitude);
+
+  // Quantize and encode one block's values with the given scale factor and table: each value is
+  // rounded to the nearest mantissa the table can code, optionally adjusted to preserve the
+  // block's energy (see preserveQuantizedEnergy)
   // TODO: return a shared_ptr buffer, or null if error
   bool encodeMantissas(
     const Atrac3::Atrac3Constants& atracConstants,
@@ -33,7 +48,8 @@ namespace EncodingAlgorithms {
     CodingMode codingMode,
     int scaleFactorIndex,
     int codingTableIndex,
-    std::vector<Mantissa>& result);
+    std::vector<Mantissa>& result,
+    bool preserveEnergy = false);
 
   // Perceptual cost of a block of spectrum quantization error: the sum, over each frequency, of
   // the squared number of decibels the error exceeds the threshold of hearing (0 when below it).
@@ -70,7 +86,8 @@ namespace EncodingAlgorithms {
 
   // Settings for allocateSpectralBits
   struct BitAllocationOptions {
-    AllocationRule rule = AllocationRule::SumOfSquares;
+    // WorstNoiseToMask by default: on PEAQ it beat SumOfSquares by about 0.1 on average
+    AllocationRule rule = AllocationRule::WorstNoiseToMask;
     // WorstNoiseToMask only: the floor precision every audible block gets before the rest is
     // allocated, in bits per value. It selects the finest table whose constant-length code uses at
     // most this many bits per value: 2 is table 1 (-1, 0, +1), 3 is table 3, 4 is table 5,
@@ -84,6 +101,13 @@ namespace EncodingAlgorithms {
     // (in the same dB^2 units), so near-equal choices don't flip from frame to frame. Off by
     // default: on the benchmark it didn't reduce flutter, and slightly raised the error
     float tableChangePenalty = 0.0f;
+    // Energy-preserving rounding (see preserveQuantizedEnergy) for this block and every block
+    // above it; -1 rounds every block to the nearest mantissa. On by default for every block: on
+    // PEAQ it beat both plain rounding and atracdenc's choice of block 19 (about 4.8 kHz) up
+    int preserveEnergyFromBlock = 0;
+    // For each block and table, try larger scale factors than the smallest that holds the block's
+    // peak, while each step up measures better
+    bool searchScaleFactors = true;
   };
 
   // Perceptual bit allocation for the spectral blocks (BFUs) of one frame. For each block and
