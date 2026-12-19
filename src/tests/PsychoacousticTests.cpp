@@ -164,6 +164,41 @@ namespace {
     return true;
   }
 
+  TestResult testPeaqModelSilenceFollowsThresholdOfHearing() {
+    // In silence, PEAQ's internal ear noise and ear weighting set the mask. Each output frequency
+    // gets only its share of a band's mask, so it reads below the (single tone) absolute
+    // threshold, but it has the same shape: highest in the deep bass and the top octave, lowest
+    // around 3 kHz
+    auto model = runModel(PsychoacousticModelType::PeaqMasking, FloatArray(16384, 0.0f));
+    FloatArrayPtr t = model->getThresholdsDbSpl(0, 4096, 8192);
+    const FrequencyGrid& grid = model->getFrequencyGrid();
+    auto at = [&](float hz) { return (*t)[static_cast<int>(hz / grid.spacingHz)]; };
+    if (at(3000.0f) < -30.0f || at(3000.0f) > 0.0f) return "Silent mask at 3 kHz should be near 0 dB SPL";
+    if (at(100.0f) < at(3000.0f) + 15.0f) return "Silent mask should rise in the bass";
+    if (at(16000.0f) < at(3000.0f) + 15.0f) return "Silent mask should rise in the top octave";
+    return true;
+  }
+
+  TestResult testPeaqModelToneMasking() {
+    // A 1 kHz tone at 76 dB SPL masks well below its own level at 1 kHz (PEAQ's spreading is
+    // normalized so a flat spectrum spreads to itself, which leaves a lone tone about 18 dB
+    // down), masks further up in frequency than down, and doesn't reach 5 kHz
+    const float toneDbSpl = 76.0f;
+    LoudnessCalibration calibration;
+    auto model = runModel(PsychoacousticModelType::PeaqMasking,
+      makeSine(1000.0f, calibration.dbSplToAmplitude(toneDbSpl), kSampleRate));
+    FloatArrayPtr t = model->getThresholdsDbSpl(0, 20480, 22528);
+    const FrequencyGrid& grid = model->getFrequencyGrid();
+    const FloatArray& ath = model->getAbsoluteThresholdsDbSpl();
+    auto at = [&](float hz) { return (*t)[static_cast<int>(hz / grid.spacingHz)]; };
+    if (at(1000.0f) < toneDbSpl - 25.0f || at(1000.0f) > toneDbSpl - 10.0f) {
+      return "Mask at the tone should be 10-25 dB below it, got " + std::to_string(at(1000.0f));
+    }
+    if (at(1500.0f) < at(1000.0f / 1.5f) + 10.0f) return "Tone should mask more above it than below";
+    if (at(5000.0f) > ath[static_cast<int>(5000.0f / grid.spacingHz)] + 3.0f) return "Tone shouldn't mask 5 kHz";
+    return true;
+  }
+
   TestResult testDynamicModelReadiness() {
     auto model = createPsychoacousticModel(PsychoacousticModelType::DynamicMasking, ArrayPool::create(),
       LoudnessCalibration(), kSampleRate, FrequencyGrid::atrac3Spectrum(kSampleRate));
@@ -187,4 +222,6 @@ void addPsychoacousticTests(TestRunner& runner) {
   runner.add("Psychoacoustics: dynamic model post-masking", testDynamicModelPostMasking);
   runner.add("Psychoacoustics: dynamic model level-dependent spreading", testDynamicModelLevelDependentSpreading);
   runner.add("Psychoacoustics: dynamic model bass minimum signal-to-mask", testDynamicModelBassMinimumSignalToMask);
+  runner.add("Psychoacoustics: PEAQ model in silence follows the threshold of hearing", testPeaqModelSilenceFollowsThresholdOfHearing);
+  runner.add("Psychoacoustics: PEAQ model tone masking", testPeaqModelToneMasking);
 }

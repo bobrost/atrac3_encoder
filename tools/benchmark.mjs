@@ -16,34 +16,13 @@
 //   summaries/       The compare tool's summary JSON for each result
 //   logs/            Each tool's output
 
-import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { Spreadsheet } from "./Spreadsheet.mjs";
-
-const REPO_ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-
-// Measurement models (compare --model). The first is the primary score, used for ranking
-const METRICS = ["masking", "ath"];
-const PRIMARY_METRIC = METRICS[0];
-
-// Variants of this encoder
-const OUR_ENCODERS = [
-  { id: "ours_constant", name: "This encoder: constant bits, no masking", args: ["--constant-bits"] },
-  { id: "ours_ath", name: "This encoder: bit allocation, absolute threshold only", args: ["--model", "ath"] },
-  { id: "ours_masking", name: "This encoder: bit allocation, masking (default)", args: [] },
-];
-
-// Reference encodings, relative to the data directory. kind "atrac" is an ATRAC3 LP2 file
-// decoded with this project's decoder, "pcm" is used as is.
-const REFERENCES = [
-  { id: "lame_cbr", name: "LAME 3.100 MP3, CBR 128 kbps", kind: "pcm", file: "codec_rendered/lame_3.100_cbr_128k.wav" },
-  { id: "lame_vbr", name: "LAME 3.100 MP3, VBR quality 5", kind: "pcm", file: "codec_rendered/lame_3.100_vbr_qscale_5.wav" },
-  { id: "sony_remote", name: "Sony LP2, remote encoder", kind: "atrac", file: "codec/atrac3_lp2_remote_encoder.wav" },
-  { id: "atracdenc", name: "atracdenc LP2", kind: "atrac", file: "codec/atrac3disc_atracdenc.wav" },
-];
+import {
+  METRICS, OUR_ENCODERS, PRIMARY_METRIC, REFERENCES, REPO_ROOT, readClips, run, runLimited, scoreFrames,
+} from "./benchmarkCommon.mjs";
 
 // Targets for our default variant to beat, best first
 const TARGETS = ["lame_cbr", "lame_vbr", "sony_remote", "atracdenc"];
@@ -106,41 +85,6 @@ function fail(message) {
   process.exit(1);
 }
 
-// Run a command from the repository root, resolving with its combined output (rejects on failure)
-function run(command, args, logPath) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd: REPO_ROOT });
-    let output = "";
-    child.stdout.on("data", (data) => { output += data; });
-    child.stderr.on("data", (data) => { output += data; });
-    child.on("error", reject);
-    child.on("close", (code) => {
-      if (logPath) {
-        fs.writeFileSync(logPath, output);
-      }
-      if (code === 0) {
-        resolve(output);
-      } else {
-        reject(new Error(`Command failed (${code}): ${command} ${args.join(" ")}\n${output.slice(-2000)}`));
-      }
-    });
-  });
-}
-
-// Run async task functions with at most `limit` running at once, preserving result order
-async function runLimited(tasks, limit) {
-  const results = new Array(tasks.length);
-  let next = 0;
-  async function worker() {
-    while (next < tasks.length) {
-      const index = next++;
-      results[index] = await tasks[index]();
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(limit, tasks.length) }, worker));
-  return results;
-}
-
 async function gitState() {
   try {
     const commit = (await run("git", ["rev-parse", "--short", "HEAD"])).trim();
@@ -151,48 +95,27 @@ async function gitState() {
   }
 }
 
-// The test mix's clips as { name, start, end } in seconds, from the track list
-function readClips(trackListPath, clipSeconds, crossfadeSeconds) {
-  if (!fs.existsSync(trackListPath)) {
-    return [];
-  }
-  const names = fs.readFileSync(trackListPath, "utf8").split("\n")
-    .filter((line) => line.includes("|") && !line.trimStart().startsWith("#"))
-    .map((line) => line.split("|")[0].trim().replace(/\.(flac|wav|mp3)$/, ""));
-  const step = clipSeconds - crossfadeSeconds;
-  return names.map((name, i) => ({ name, start: i * step, end: i * step + clipSeconds }));
-}
-
-// Pick out the scores from a compare summary, adding per-clip scores (RMS of the frames that
-// start in each clip)
+// Pick out the scores from a compare summary, adding each clip's scores (see scoreFrames)
 function summarize(summary, clips) {
-  const { frameRmseDb: frames, sampleRate, hopSize, firstFrameStartSample } = summary;
   const result = {};
   for (const key of ["overallRmseDb", "medianDb", "percentile95Db", "worstDb", "worstFrameSeconds",
+    "totalNoiseToMaskDb", "distortedFrameFraction", "bandwidthHz", "referenceBandwidthHz",
     "encodedDelaySamples", "isEncodedInverted", "flutterDb", "flutterRegions"]) {
     result[key] = summary[key];
   }
-  const clipDb = {};
+  const clipScores = {};
   for (const clip of clips) {
-    let sum = 0;
-    let count = 0;
-    frames.forEach((value, i) => {
-      const seconds = (firstFrameStartSample + i * hopSize) / sampleRate;
-      if (seconds >= clip.start && seconds < clip.end) {
-        sum += value * value;
-        ++count;
-      }
-    });
-    if (count > 0) {
-      clipDb[clip.name] = Math.sqrt(sum / count);
+    const scores = scoreFrames(summary, clip.start, clip.end);
+    if (scores) {
+      clipScores[clip.name] = scores;
     }
   }
-  const clipNames = Object.keys(clipDb);
+  const clipNames = Object.keys(clipScores);
   if (clipNames.length > 0) {
-    const worst = clipNames.reduce((a, b) => (clipDb[b] > clipDb[a] ? b : a));
+    const worst = clipNames.reduce((a, b) => (clipScores[b].rmsDb > clipScores[a].rmsDb ? b : a));
     result.worstClip = worst;
-    result.worstClipDb = clipDb[worst];
-    result.clipDb = clipDb;
+    result.worstClipDb = clipScores[worst].rmsDb;
+    result.clipScores = clipScores;
   }
   return result;
 }
@@ -302,22 +225,33 @@ async function main() {
   const lines = [];
   lines.push("# Encoder benchmark", "");
   lines.push(`${now}, commit ${commit}${dirty ? " (with uncommitted changes)" : ""}${args.label ? ", " + args.label : ""}`, "");
-  lines.push(`Source: \`${args.source}\`. Scores are perceptual error in dB above the threshold (lower is better). ` +
-    "**Overall** is the RMS of every 512-sample frame's error, which weights bad frames more than a plain average. " +
-    "**Worst clip** is the worst 15-second clip of the mix by the same measure. " +
-    "**Flutter** is how much the encoded level, relative to the source, jumps between successive 11.6 ms moments " +
-    "(averaged over audible 172 Hz bands; **bass** is below 500 Hz), which the per-frame error can't see. " +
-    `Ranked by the \`${PRIMARY_METRIC}\` metric.`, "");
+  lines.push(`Source: \`${args.source}\`. Ranked by the \`${PRIMARY_METRIC}\` measurement, which ` +
+    "takes its thresholds from PEAQ's ear model rather than this encoder's own, so it can't reward an " +
+    "encoder for agreeing with itself; tools/peaq.mjs checks how well each measure tracks PEAQ's ratings. " +
+    "Lower is better except for bandwidth.", "");
+  lines.push("- **Error**: RMS over every 512-sample frame of the error above the threshold, in dB " +
+    "(bad frames weigh more than in a plain average). **Worst clip** is the worst 15-second clip by the same measure.");
+  lines.push("- **Noise-to-mask**: the coding noise over the masking threshold in quarter-Bark bands, " +
+    "energy-averaged over bands and frames, in dB (PEAQ's TotalNMR).");
+  lines.push("- **Distorted**: the share of frames where some band's noise is more than 1.5 dB over " +
+    "its threshold (PEAQ's RelDistFrames).");
+  lines.push("- **Bandwidth**: the average highest frequency the decoded audio reaches 5 dB above the " +
+    "threshold of hearing, in kHz, over frames where the source reaches past 8 kHz (in brackets: the source's).");
+  lines.push("- **Flutter**: how much the encoded level, relative to the source, jumps between successive " +
+    "11.6 ms moments, averaged over audible 172 Hz bands; **bass** is below 500 Hz.");
+  lines.push(`- **Own-model error**: the error measured with this encoder's own \`${METRICS[1]}\` model, for diagnosis.`, "");
   const ranking = new Spreadsheet([
     { title: "Rank", precision: 0 },
     "Encoder",
-    "Overall",
-    "95th pct",
+    "Error",
+    "Noise-to-mask",
+    { title: "Distorted (%)", precision: 1 },
+    "Bandwidth (kHz)",
     "Worst clip",
     "Worst frame",
     "Flutter",
     "Bass flutter",
-    `Overall (\`${METRICS[1]}\`)`,
+    "Own-model error",
     { title: "Change", signed: true },
     { title: "Encode time (s)", precision: 1 },
   ]);
@@ -327,7 +261,9 @@ async function main() {
       i + 1,
       id.startsWith("ours_") ? `**${names[id]}**` : names[id],
       r.overallRmseDb,
-      r.percentile95Db,
+      r.totalNoiseToMaskDb,
+      100 * r.distortedFrameFraction,
+      `${(r.bandwidthHz / 1000).toFixed(2)} (${(r.referenceBandwidthHz / 1000).toFixed(2)})`,
       r.worstClip ? `${r.worstClipDb.toFixed(2)} (${r.worstClip})` : undefined,
       `${r.worstDb.toFixed(1)} at ${formatTime(r.worstFrameSeconds)}`,
       r.flutterDb,
@@ -339,7 +275,7 @@ async function main() {
   });
   lines.push(...ranking.toMarkdownLines());
   lines.push("");
-  lines.push(`Change is the overall \`${PRIMARY_METRIC}\` score's change since the previous run` +
+  lines.push(`Change is the \`${PRIMARY_METRIC}\` error's change since the previous run` +
     (previous ? ` (${previous.time}, commit ${previous.commit}).` : " (none yet)."), "");
 
   lines.push("## Targets", "");
@@ -356,10 +292,10 @@ async function main() {
     (holds ? "Holds." : `**Doesn't hold**; actual: ${actual.map((id) => names[id]).join(" < ")}.`), "");
 
   if (clips.length > 0) {
-    lines.push(`## Clips (\`${PRIMARY_METRIC}\` overall per clip)`, "");
+    lines.push(`## Clips (\`${PRIMARY_METRIC}\` error per clip)`, "");
     const clipTable = new Spreadsheet(["Clip", ...ranked]);
     for (const clip of clips) {
-      clipTable.addRow([clip.name, ...ranked.map((id) => results[id][PRIMARY_METRIC].clipDb?.[clip.name])]);
+      clipTable.addRow([clip.name, ...ranked.map((id) => results[id][PRIMARY_METRIC].clipScores?.[clip.name]?.rmsDb)]);
     }
     lines.push(...clipTable.toMarkdownLines());
     lines.push("");

@@ -27,7 +27,7 @@ namespace Encoder {
 
   bool EncoderMain::parseCommandLineOptions(EncoderOptions& options, int argn, char** argv) {
     std::string fullScaleDbSpl, modelName, measurementModelName;
-    std::string levelErrorWeight, tableChangePenalty, postMaskingDecay;
+    std::string levelErrorWeight, tableChangePenalty, postMaskingDecay, allocationName, floorBits;
     CommandLineOptionsParser optionsParser;
     optionsParser.add({"-i","--input"}, options.inputFilename, "Select the input filename (a .wav file in uncompressed PCM format)");
     optionsParser.add({"-o","--output"}, options.outputFilename,
@@ -44,7 +44,12 @@ namespace Encoder {
       "Perceptual thresholds for bit allocation: 'masking' (default; the absolute threshold of "
       "hearing plus masking by the signal) or 'ath' (the absolute threshold of hearing only)");
     optionsParser.add({"--measure-model"}, measurementModelName,
-      "Perceptual thresholds for measuring the result: 'masking' (default) or 'ath'");
+      "Perceptual thresholds for measuring the result: 'masking' (default), 'peaq' or 'ath'");
+    optionsParser.add({"--allocation"}, allocationName,
+      "Bit allocation rule: 'sum' (default; minimize the summed perceptual error) or 'nmr' (a floor for "
+      "every audible block, then refine the block with the worst noise-to-mask ratio)");
+    optionsParser.add({"--floor-bits"}, floorBits,
+      "With --allocation nmr: the floor precision for every audible block, in bits per value (default 2; 0 for none)");
     optionsParser.add({"--level-error-weight"}, levelErrorWeight,
       "Bit allocation weight for keeping each block's decoded level close to the source's (default 1; 0 disables)");
     optionsParser.add({"--table-change-penalty"}, tableChangePenalty,
@@ -66,6 +71,20 @@ namespace Encoder {
       optionsParser.printHelp();
       return false;
     }
+    if (allocationName == "nmr") {
+      options.bitAllocation.rule = EncodingAlgorithms::AllocationRule::WorstNoiseToMask;
+    } else if (!allocationName.empty() && allocationName != "sum") {
+      LogError(kLogCategory, "Unknown --allocation rule: %s (use 'sum' or 'nmr')", allocationName.c_str());
+      return false;
+    }
+    if (!floorBits.empty()) {
+      try {
+        options.bitAllocation.floorBitsPerValue = std::stoi(floorBits);
+      } catch (const std::exception&) {
+        LogError(kLogCategory, "Invalid --floor-bits value: %s", floorBits.c_str());
+        return false;
+      }
+    }
     // Parse each numeric option that was given
     const std::pair<const char*, std::pair<std::string*, float*>> numericOptions[] = {
       {"--full-scale-db-spl", {&fullScaleDbSpl, &options.fullScaleDbSpl}},
@@ -86,12 +105,12 @@ namespace Encoder {
       }
     }
     if (!modelName.empty() && !Psychoacoustics::parseModelTypeName(modelName, options.psychoacousticModel)) {
-      LogError(kLogCategory, "Unknown --model: %s (expected 'masking' or 'ath')", modelName.c_str());
+      LogError(kLogCategory, "Unknown --model: %s (expected 'masking', 'peaq' or 'ath')", modelName.c_str());
       return false;
     }
     if (!measurementModelName.empty() &&
         !Psychoacoustics::parseModelTypeName(measurementModelName, options.measurementModel)) {
-      LogError(kLogCategory, "Unknown --measure-model: %s (expected 'masking' or 'ath')", measurementModelName.c_str());
+      LogError(kLogCategory, "Unknown --measure-model: %s (expected 'masking', 'peaq' or 'ath')", measurementModelName.c_str());
       return false;
     }
     return true;
@@ -277,6 +296,10 @@ namespace Encoder {
     channelIndex = index;
     frameIndex = 0;
     previousTables.fill(0);
+    const FloatArray& athDbSpl = model->getAbsoluteThresholdsDbSpl();
+    absoluteThresholds.resize(athDbSpl.size());
+    model->getCalibration().dbSplToAmplitudes(athDbSpl.data(), absoluteThresholds.data(),
+      static_cast<int>(athDbSpl.size()));
     qmf.init(constants->qmfHalfCoefficients, Atrac3::kQmfEncodingScale);
   }
 
@@ -367,7 +390,7 @@ namespace Encoder {
       thresholds->data(), thresholds->data(), static_cast<int>(thresholds->size()));
 
     // Encode the spectrum
-    if (!attempt.encodeSpectrumToFrame(*constants, *encodingConstants, *thresholds, *options,
+    if (!attempt.encodeSpectrumToFrame(*constants, *encodingConstants, *thresholds, absoluteThresholds, *options,
         frameIndex > 0 ? previousTables.data() : nullptr)) {
       LogError(kLogCategory, "Unable to encode spectrum");
       return false;
@@ -522,6 +545,7 @@ namespace Encoder {
       const Atrac3::Atrac3Constants& constants,
       const EncodingAlgorithms::EncodingConstants& ec,
       const FloatArray& thresholds,
+      const FloatArray& absoluteThresholds,
       const EncoderOptions& options,
       const int* previousTables) {
     const bool useBitAllocation = options.useBitAllocation;
@@ -541,7 +565,7 @@ namespace Encoder {
       }
       constexpr int kMinimalSpectralArrayBits = 6 + 3;
       const int availableBits = frameMaxSizeBits - (minimalFrameBits - kMinimalSpectralArrayBits);
-      return EncodingAlgorithms::allocateSpectralBits(constants, ec, spectrumData, thresholds, availableBits,
+      return EncodingAlgorithms::allocateSpectralBits(constants, ec, spectrumData, thresholds, absoluteThresholds, availableBits,
         options.bitAllocation, previousTables, sba);
     }
 

@@ -160,6 +160,95 @@ namespace Evaluation {
       }
     }
 
+    // PEAQ-style band analysis (see PerceptualComparisonResult::totalNoiseToMaskDb)
+    constexpr float kBandWidthBark = 0.25f;
+    constexpr float kLowestBandHz = 80.0f;
+    constexpr float kHighestBandHz = 18000.0f;
+    // A frame is distorted when its worst band's noise is this far over the mask
+    constexpr float kDistortedNoiseToMaskDb = 1.5f;
+    // Bandwidth: how far above the absolute threshold the source and the encoded audio must be for
+    // a bin to count as reached, and how wide the source must reach for a frame to count
+    constexpr float kReferenceBandwidthMarginDb = 10.0f;
+    constexpr float kEncodedBandwidthMarginDb = 5.0f;
+    constexpr float kMinMeasuredBandwidthHz = 8000.0f;
+
+    // One quarter-Bark band of FFT bins. FFT bin k covers [(k - 0.5), (k + 0.5)] bin widths, and
+    // contributes the fraction of that range which falls inside the band. At low frequencies a
+    // band is narrower than a bin, so several bands share one bin: they then all report that bin's
+    // noise-to-mask ratio, which keeps every critical band's weight equal
+    struct NoiseToMaskBand {
+      int firstBin = 0;
+      FloatArray binFractions;
+    };
+
+    std::vector<NoiseToMaskBand> buildNoiseToMaskBands(uint32_t sampleRate, int fftSize) {
+      std::vector<NoiseToMaskBand> bands;
+      const float binHz = static_cast<float>(sampleRate) / static_cast<float>(fftSize);
+      const float topHz = std::min(kHighestBandHz, 0.5f * static_cast<float>(sampleRate));
+      const float topBark = Psychoacoustics::hzToBark(topHz);
+      for (float lowBark = Psychoacoustics::hzToBark(kLowestBandHz); lowBark < topBark; lowBark += kBandWidthBark) {
+        const float lowHz = Psychoacoustics::barkToHz(lowBark);
+        const float highHz = Psychoacoustics::barkToHz(std::min(lowBark + kBandWidthBark, topBark));
+        NoiseToMaskBand band;
+        band.firstBin = static_cast<int>(std::floor(lowHz / binHz + 0.5f));
+        const int lastBin = std::min(fftSize / 2, static_cast<int>(std::floor(highHz / binHz + 0.5f)));
+        for (int k = band.firstBin; k <= lastBin; ++k) {
+          const float overlapHz = std::min(highHz, (k + 0.5f) * binHz) - std::max(lowHz, (k - 0.5f) * binHz);
+          band.binFractions.push_back(std::max(0.0f, overlapHz / binHz));
+        }
+        bands.push_back(std::move(band));
+      }
+      return bands;
+    }
+
+    // Noise-to-mask ratio of one frame of one channel
+    // @param noiseEnergy Per bin: squared magnitude difference between source and encoded
+    // @param maskEnergy Per bin: squared amplitude of the masking threshold
+    // @param outMeanRatio Mean over bands of the (linear) noise-to-mask energy ratio
+    // @param outWorstRatio The largest band's ratio
+    void measureFrameNoiseToMask(const std::vector<NoiseToMaskBand>& bands,
+        const FloatArray& noiseEnergy, const FloatArray& maskEnergy,
+        double& outMeanRatio, double& outWorstRatio) {
+      double sum = 0.0;
+      outWorstRatio = 0.0;
+      for (const NoiseToMaskBand& band : bands) {
+        double noise = 0.0, mask = 0.0;
+        for (size_t j = 0; j < band.binFractions.size(); ++j) {
+          noise += band.binFractions[j] * noiseEnergy[band.firstBin + j];
+          mask += band.binFractions[j] * maskEnergy[band.firstBin + j];
+        }
+        const double ratio = mask > 0.0 ? noise / mask : 0.0;
+        sum += ratio;
+        outWorstRatio = std::max(outWorstRatio, ratio);
+      }
+      outMeanRatio = bands.empty() ? 0.0 : sum / static_cast<double>(bands.size());
+    }
+
+    // Audible bandwidth of one frame of one channel, as FFT bin indices (see
+    // PerceptualComparisonResult::bandwidthHz); both are -1 if the source doesn't reach the
+    // minimum measured bandwidth
+    void measureFrameBandwidth(const FloatArray& sourceDbSpl, const FloatArray& encodedDbSpl,
+        const FloatArray& absoluteThresholdDbSpl, int minBin, int& outReferenceBin, int& outEncodedBin) {
+      outReferenceBin = -1;
+      outEncodedBin = -1;
+      for (int k = static_cast<int>(sourceDbSpl.size()) - 1; k > minBin; --k) {
+        if (sourceDbSpl[k] >= absoluteThresholdDbSpl[k] + kReferenceBandwidthMarginDb) {
+          outReferenceBin = k;
+          break;
+        }
+      }
+      if (outReferenceBin < 0) {
+        return;
+      }
+      outEncodedBin = 0;
+      for (int k = outReferenceBin; k > 0; --k) {
+        if (encodedDbSpl[k] >= absoluteThresholdDbSpl[k] + kEncodedBandwidthMarginDb) {
+          outEncodedBin = k;
+          break;
+        }
+      }
+    }
+
   }
 
   Psychoacoustics::FrequencyGrid getComparisonFrequencyGrid(uint32_t sampleRate, const PerceptualComparisonOptions& options) {
@@ -312,6 +401,14 @@ namespace Evaluation {
     FloatArray sourceReal, sourceImag, encodedReal, encodedImag;
     FloatArray sourceDbSpl, encodedDbSpl, errorSignalDbSpl, perBinErrorDb(numBins), frameErrorDb(numBins);
     FloatArray frameSourceDbSpl(numBins), frameEncodedDbSpl(numBins), frameThresholdDbSpl(numBins);
+    // PEAQ-style band analysis setup
+    const std::vector<NoiseToMaskBand> noiseToMaskBands = buildNoiseToMaskBands(result.sampleRate, fftSize);
+    const float binHz = static_cast<float>(result.sampleRate) / static_cast<float>(fftSize);
+    const int minBandwidthBin = static_cast<int>(kMinMeasuredBandwidthHz / binHz);
+    FloatArray noiseEnergy(numBins), maskEnergy(numBins);
+    double noiseToMaskSum = 0.0, distortedSum = 0.0, referenceBandwidthSum = 0.0, bandwidthSum = 0.0;
+    size_t bandwidthCount = 0;
+
     int frameIndex = 0;
     float channelScale = 1.0f / static_cast<float>(numChannels); // average error if stereo channels
     for (size_t frameStart = 0; frameStart + fftSize <= numSamples; frameStart += hopSize, ++frameIndex) {
@@ -321,6 +418,8 @@ namespace Evaluation {
       std::fill(frameThresholdDbSpl.begin(), frameThresholdDbSpl.end(), 0.0f);
       const size_t frameEnd = frameStart + fftSize;
       prepareModelThrough(frameEnd);
+      double frameNoiseToMask = 0.0, frameDistorted = 0.0, frameReferenceBandwidthHz = 0.0, frameBandwidthHz = 0.0;
+      int frameBandwidthChannels = 0;
       for (size_t ch = 0; ch < numChannels; ++ch) {
         FloatArrayPtr thresholdDbSpl = model.getThresholdsDbSpl(
           static_cast<int>(ch), static_cast<int64_t>(frameStart), static_cast<int64_t>(frameEnd));
@@ -349,6 +448,30 @@ namespace Evaluation {
           perBinErrorDb, shouldLog);
 
 
+        // PEAQ-style noise-to-mask per quarter-Bark band, and audible bandwidth
+        for (int i = 0; i < numBins; ++i) {
+          const float sourceMagnitude = calculateMagnitude(sourceReal[i], sourceImag[i]) * amplitudeScale;
+          const float encodedMagnitude = calculateMagnitude(encodedReal[i], encodedImag[i]) * amplitudeScale;
+          const float noiseMagnitude = sourceMagnitude - encodedMagnitude;
+          const float maskMagnitude = calibration.dbSplToAmplitude((*thresholdDbSpl)[i]);
+          noiseEnergy[i] = noiseMagnitude * noiseMagnitude;
+          maskEnergy[i] = maskMagnitude * maskMagnitude;
+        }
+        double meanRatio = 0.0, worstRatio = 0.0;
+        measureFrameNoiseToMask(noiseToMaskBands, noiseEnergy, maskEnergy, meanRatio, worstRatio);
+        frameNoiseToMask += meanRatio * channelScale;
+        if (worstRatio > std::pow(10.0, kDistortedNoiseToMaskDb / 10.0)) {
+          frameDistorted += channelScale;
+        }
+        int referenceBin = -1, encodedBin = -1;
+        measureFrameBandwidth(sourceDbSpl, encodedDbSpl, result.thresholdDbSpl, minBandwidthBin,
+          referenceBin, encodedBin);
+        if (referenceBin >= 0) {
+          frameReferenceBandwidthHz += referenceBin * binHz;
+          frameBandwidthHz += encodedBin * binHz;
+          ++frameBandwidthChannels;
+        }
+
         for (int i = 0; i < numBins; ++i) {
           frameErrorDb[i] += perBinErrorDb[i] * channelScale;
           frameSourceDbSpl[i] += sourceDbSpl[i] * channelScale;
@@ -364,6 +487,17 @@ namespace Evaluation {
       frameResult.frameIndex = frameIndex;
       frameResult.startSample = sourceStart + frameStart;
       frameResult.rmseDb = getRootMeanSquared(frameErrorDb.data(), 0, numBins);
+      frameResult.noiseToMaskDb = static_cast<float>(10.0 * std::log10(std::max(frameNoiseToMask, 1e-12)));
+      frameResult.distortedFraction = static_cast<float>(frameDistorted);
+      noiseToMaskSum += frameNoiseToMask;
+      distortedSum += frameDistorted;
+      if (frameBandwidthChannels > 0) {
+        frameResult.referenceBandwidthHz = static_cast<float>(frameReferenceBandwidthHz / frameBandwidthChannels);
+        frameResult.bandwidthHz = static_cast<float>(frameBandwidthHz / frameBandwidthChannels);
+        referenceBandwidthSum += frameResult.referenceBandwidthHz;
+        bandwidthSum += frameResult.bandwidthHz;
+        ++bandwidthCount;
+      }
       if (options.storePerBinSpectrums) {
         frameResult.sourceDbSpl = frameSourceDbSpl;
         frameResult.encodedDbSpl = frameEncodedDbSpl;
@@ -378,6 +512,13 @@ namespace Evaluation {
       allFrameRmseDb[i] = result.frames[i].rmseDb;
     }
     result.overallRmseDb = getRootMeanSquared(allFrameRmseDb.data(), 0, static_cast<int>(allFrameRmseDb.size()));
+    const double numFrames = static_cast<double>(std::max<size_t>(1, result.frames.size()));
+    result.totalNoiseToMaskDb = static_cast<float>(10.0 * std::log10(std::max(noiseToMaskSum / numFrames, 1e-12)));
+    result.distortedFrameFraction = static_cast<float>(distortedSum / numFrames);
+    if (bandwidthCount > 0) {
+      result.referenceBandwidthHz = static_cast<float>(referenceBandwidthSum / bandwidthCount);
+      result.bandwidthHz = static_cast<float>(bandwidthSum / bandwidthCount);
+    }
 
     measureFlutter(sourceChannels, sourceStart, encodedChannels, encodedStart, numSamples, sampleRate,
       calibration, result);
@@ -625,6 +766,9 @@ namespace Evaluation {
       LogInfo(logCategory, "Flutter (level jumps between 11.6 ms moments): %.2f dB overall, %.2f dB below %.0f Hz",
         result.flutterDb, result.flutterRegions[0].flutterDb, result.flutterRegions[0].highHz);
     }
+    LogInfo(logCategory, "PEAQ-style: total noise-to-mask %.2f dB, distorted frames %.1f%%, bandwidth %.2f kHz (source %.2f kHz)",
+      result.totalNoiseToMaskDb, 100.0f * result.distortedFrameFraction,
+      result.bandwidthHz / 1000.0f, result.referenceBandwidthHz / 1000.0f);
     LogInfo(logCategory, "Overall perceptual error (rMSE, %s model): %.2f dB",
       result.modelName.c_str(), result.overallRmseDb);
   }
@@ -723,6 +867,10 @@ namespace Evaluation {
     fprintf(file, "  \"worstDb\": %.4f,\n", summary.worstDb);
     fprintf(file, "  \"worstFrameIndex\": %d,\n", summary.worstFrameIndex);
     fprintf(file, "  \"worstFrameSeconds\": %.5f,\n", summary.worstFrameSeconds);
+    fprintf(file, "  \"totalNoiseToMaskDb\": %.4f,\n", result.totalNoiseToMaskDb);
+    fprintf(file, "  \"distortedFrameFraction\": %.5f,\n", result.distortedFrameFraction);
+    fprintf(file, "  \"referenceBandwidthHz\": %.1f,\n", result.referenceBandwidthHz);
+    fprintf(file, "  \"bandwidthHz\": %.1f,\n", result.bandwidthHz);
     fprintf(file, "  \"flutterDb\": %.4f,\n", result.flutterDb);
     fprintf(file, "  \"flutterRegions\": [");
     for (size_t i = 0; i < result.flutterRegions.size(); ++i) {
@@ -733,11 +881,20 @@ namespace Evaluation {
     fprintf(file, "],\n");
     // Every frame's start sample is firstFrameStartSample + index * hopSize
     fprintf(file, "  \"firstFrameStartSample\": %zu,\n", result.frames.empty() ? 0 : result.frames[0].startSample);
-    fprintf(file, "  \"frameRmseDb\": [");
-    for (size_t i = 0; i < result.frames.size(); ++i) {
-      fprintf(file, "%s%.3f", i > 0 ? "," : "", result.frames[i].rmseDb);
-    }
-    fprintf(file, "]\n}\n");
+    // Per-frame arrays, so scripts can score any stretch (such as one clip of a mix)
+    auto writeFrameValues = [&](const char* key, int decimalDigits, float FramePerceptualError::* field, bool isLast) {
+      fprintf(file, "  \"%s\": [", key);
+      for (size_t i = 0; i < result.frames.size(); ++i) {
+        fprintf(file, "%s%.*f", i > 0 ? "," : "", decimalDigits, result.frames[i].*field);
+      }
+      fprintf(file, "]%s\n", isLast ? "" : ",");
+    };
+    writeFrameValues("frameRmseDb", 3, &FramePerceptualError::rmseDb, false);
+    writeFrameValues("frameNoiseToMaskDb", 2, &FramePerceptualError::noiseToMaskDb, false);
+    writeFrameValues("frameDistortedFraction", 1, &FramePerceptualError::distortedFraction, false);
+    writeFrameValues("frameReferenceBandwidthHz", 0, &FramePerceptualError::referenceBandwidthHz, false);
+    writeFrameValues("frameBandwidthHz", 0, &FramePerceptualError::bandwidthHz, true);
+    fprintf(file, "}\n");
     fclose(file);
     return true;
   }

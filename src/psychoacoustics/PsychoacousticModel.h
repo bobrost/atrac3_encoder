@@ -32,11 +32,13 @@ namespace Psychoacoustics {
     AbsoluteThreshold,
     // The absolute threshold plus simultaneous masking by the signal (DynamicMaskingModel)
     DynamicMasking,
+    // PEAQ's FFT ear model mask (PeaqMaskingModel): an independent model for evaluation
+    PeaqMasking,
   };
 
-  // Command-line name of a model type ("ath" or "masking")
+  // Command-line name of a model type ("ath", "masking" or "peaq")
   const char* getModelTypeName(PsychoacousticModelType type);
-  // Parse a command-line model type name ("ath" or "masking")
+  // Parse a command-line model type name ("ath", "masking" or "peaq")
   // @return false if the name isn't recognized
   bool parseModelTypeName(const std::string& name, PsychoacousticModelType& outType);
 

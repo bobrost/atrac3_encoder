@@ -56,8 +56,27 @@ namespace EncodingAlgorithms {
     const std::vector<Mantissa>& mantissas,
     const FloatArray& thresholds);
 
+  // How allocateSpectralBits spends the frame's bits
+  enum class AllocationRule {
+    // Minimize the total perceptual error: the sum, over every frequency, of the squared dB its
+    // error exceeds the threshold (plus the level error and table change costs). Noise below the
+    // threshold costs nothing, so this pushes noise up to the threshold everywhere
+    SumOfSquares,
+    // Give every audible block a floor precision first, then repeatedly refine the block whose
+    // noise-to-mask ratio is worst, as AAC and MP3 encoders do: excess noise is spread evenly,
+    // and leftover bits push noise further below the threshold
+    WorstNoiseToMask,
+  };
+
   // Settings for allocateSpectralBits
   struct BitAllocationOptions {
+    AllocationRule rule = AllocationRule::SumOfSquares;
+    // WorstNoiseToMask only: the floor precision every audible block gets before the rest is
+    // allocated, in bits per value. It selects the finest table whose constant-length code uses at
+    // most this many bits per value: 2 is table 1 (-1, 0, +1), 3 is table 3, 4 is table 5,
+    // 5 is table 6, 6 is table 7. Variable-length coding of the same table usually costs less.
+    // 0 means no floor
+    int floorBitsPerValue = 2;
     // Weight of a block's level error (calculateLevelErrorDb) in its cost: each block adds
     // weight * numValues * levelErrorDb^2, comparable to the perceptual error cost's per-value dB^2
     float levelErrorWeight = 1.0f;
@@ -68,8 +87,18 @@ namespace EncodingAlgorithms {
   };
 
   // Perceptual bit allocation for the spectral blocks (BFUs) of one frame. For each block and
-  // quantization table, this measures the bit cost and the perceptual error (see
-  // calculatePerceptualErrorCost), then:
+  // quantization table, this measures the bit cost and the perceptual error, then allocates by
+  // the options' rule.
+  //
+  // WorstNoiseToMask: a block is audible when any of its frequencies is above the absolute
+  // threshold of hearing (not the masking threshold, so a masking model error can't switch it off).
+  // - every audible block gets the floor table, lowest frequency first, while the budget allows
+  // - then the audible block with the highest noise-to-mask ratio (the mean over its frequencies
+  //   of noise power over threshold power) moves to its next finer table, repeatedly, while
+  //   upgrades fit
+  // The coding mode with the lower worst noise-to-mask ratio is kept.
+  //
+  // SumOfSquares (see calculatePerceptualErrorCost):
   // - starts every block unencoded (table 0)
   // - repeatedly upgrades the block whose table change gives the most perceptual error reduction
   //   per extra bit, while the bit budget allows
@@ -82,6 +111,8 @@ namespace EncodingAlgorithms {
   // @param spectrum The 1024-value spectrum to encode
   // @param thresholds Per-frequency perceptual thresholds in spectrum amplitude units (1024 values),
   //   from a psychoacoustic model
+  // @param absoluteThresholds The absolute threshold of hearing in spectrum amplitude units (1024
+  //   values), which decides which blocks are audible for the WorstNoiseToMask rule
   // @param availableBits Bits available for the spectral blocks array, including its 5-bit block
   //   count and 1-bit coding mode headers
   // @param options Cost weights
@@ -94,6 +125,7 @@ namespace EncodingAlgorithms {
     const EncodingConstants& constants,
     const float* spectrum,
     const FloatArray& thresholds,
+    const FloatArray& absoluteThresholds,
     int availableBits,
     const BitAllocationOptions& options,
     const int* previousTables,

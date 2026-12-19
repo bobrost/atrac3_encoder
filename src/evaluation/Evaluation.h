@@ -43,6 +43,16 @@ namespace Evaluation {
     // (averaged across channels). 0 means the frame error is entirely below the threshold of hearing.
     float rmseDb = 0.0f;
 
+    // PEAQ-style measures for this frame (see PerceptualComparisonResult), averaged across channels:
+    // Noise-to-mask ratio, in dB, averaged (as energy ratios) over quarter-Bark bands
+    float noiseToMaskDb = 0.0f;
+    // Fraction of channels (0, 0.5 or 1 for stereo) whose worst band is audibly distorted
+    float distortedFraction = 0.0f;
+    // Audible bandwidth, in Hz, of the source and of the encoded audio, averaged over the channels
+    // where the source reaches past kMinMeasuredBandwidthHz; 0 if no channel does (frame not counted)
+    float referenceBandwidthHz = 0.0f;
+    float bandwidthHz = 0.0f;
+
     // Per-bin data, only populated when PerceptualComparisonOptions::storePerBinSpectrums is true.
     // Each is sized (fftSize/2 + 1), averaged across channels: the source, encoded, and
     // threshold levels in dB SPL, and the error above the threshold in dB.
@@ -78,6 +88,26 @@ namespace Evaluation {
     std::vector<FramePerceptualError> frames;
     // rMSE, in decibels, of every frame's rmseDb across the whole comparison
     float overallRmseDb = 0.0f;
+
+    // Measures modeled on PEAQ (ITU-R BS.1387) model output variables, which track listening tests
+    // better than overallRmseDb. Each frame's spectrum is grouped into quarter-Bark bands from 80 Hz
+    // to 18 kHz, and each band's noise-to-mask ratio is its noise energy (the magnitude difference
+    // between source and encoded) over its masking threshold energy. Bands, not FFT bins, are
+    // averaged, so each critical band counts equally: with linear bins, the top half of the
+    // spectrum would dominate.
+    //
+    // Total noise-to-mask ratio, in dB (PEAQ's TotalNMR): the energy average over every frame and
+    // band. Unlike overallRmseDb, noise below the threshold still counts (a little)
+    float totalNoiseToMaskDb = 0.0f;
+    // Fraction of frames (and channels) where some band's noise is more than 1.5 dB over its mask
+    // (PEAQ's RelDistFrames): how often coding noise is audible at all, however loud
+    float distortedFrameFraction = 0.0f;
+    // Average audible bandwidth, in Hz, of the source and the encoded audio (after PEAQ's
+    // BandwidthRef and BandwidthTest), over frames where the source reaches past 8 kHz. A band
+    // counts as reached when its level is 10 dB (source) or 5 dB (encoded) above the absolute
+    // threshold of hearing; the encoded bandwidth is searched for below the source's
+    float referenceBandwidthHz = 0.0f;
+    float bandwidthHz = 0.0f;
 
     // Flutter: how much the encoded audio's level, relative to the source's, jumps between
     // successive 11.6 ms moments, in dB, averaged over audible 172 Hz bands (see measureFlutter).

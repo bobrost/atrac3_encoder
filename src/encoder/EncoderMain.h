@@ -56,11 +56,13 @@ namespace Encoder {
       bool initWindowedSubbands(const Atrac3::Atrac3Constants& constants, const std::array<FloatArray,Atrac3::kNumSubbands>& source);
       bool initSpectrumFromSubbands();
       // @param thresholds Per-frequency perceptual thresholds in spectrum units, for bit allocation
+      // @param absoluteThresholds The absolute threshold of hearing in spectrum units
       // @param options Encoder options (bit allocation mode and cost weights)
       // @param previousTables The previous frame's table for each of the 32 blocks, or null
       bool encodeSpectrumToFrame(const Atrac3::Atrac3Constants& constants,
         const EncodingAlgorithms::EncodingConstants& encodingConstants,
-        const FloatArray& thresholds, const EncoderOptions& options, const int* previousTables);
+        const FloatArray& thresholds, const FloatArray& absoluteThresholds,
+        const EncoderOptions& options, const int* previousTables);
       bool encodeSoundUnitToBytes(const Atrac3::Atrac3Constants& constants);
     };
 
@@ -74,6 +76,8 @@ namespace Encoder {
       int channelIndex = 0;
       // Number of frames encoded so far. Frame f covers input samples [f * 1024, f * 1024 + 2048)
       int64_t frameIndex = 0;
+      // The absolute threshold of hearing at each spectrum frequency, in spectrum units
+      FloatArray absoluteThresholds;
       // The previous frame's quantization table for each spectral block (0 if not included)
       std::array<int, 32> previousTables = {};
 

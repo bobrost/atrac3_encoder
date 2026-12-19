@@ -1,6 +1,7 @@
 #include "psychoacoustics/PsychoacousticModel.h"
 #include "psychoacoustics/AbsoluteMaskingModel.h"
 #include "psychoacoustics/DynamicMaskingModel.h"
+#include "psychoacoustics/PeaqMaskingModel.h"
 
 namespace Psychoacoustics {
 
@@ -25,13 +26,15 @@ namespace Psychoacoustics {
     switch (type) {
       case PsychoacousticModelType::AbsoluteThreshold: return "ath";
       case PsychoacousticModelType::DynamicMasking: return "masking";
+      case PsychoacousticModelType::PeaqMasking: return "peaq";
     }
     return "unknown";
   }
 
   bool parseModelTypeName(const std::string& name, PsychoacousticModelType& outType) {
     for (PsychoacousticModelType type : {
-        PsychoacousticModelType::AbsoluteThreshold, PsychoacousticModelType::DynamicMasking}) {
+        PsychoacousticModelType::AbsoluteThreshold, PsychoacousticModelType::DynamicMasking,
+        PsychoacousticModelType::PeaqMasking}) {
       if (name == getModelTypeName(type)) {
         outType = type;
         return true;
@@ -74,6 +77,8 @@ namespace Psychoacoustics {
       case PsychoacousticModelType::DynamicMasking:
         return std::make_unique<DynamicMaskingModel>(arrayPool, calibration, sampleRate, frequencyGrid,
           maskingOptions ? *maskingOptions : DynamicMaskingModelOptions());
+      case PsychoacousticModelType::PeaqMasking:
+        return std::make_unique<PeaqMaskingModel>(arrayPool, calibration, sampleRate, frequencyGrid);
     }
     return nullptr;
   }

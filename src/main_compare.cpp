@@ -33,7 +33,8 @@ bool parseCommandLineOptions(EvaluationOptions& options, int argn, char** argv) 
   optionsParser.add({"--reference-spl"}, options.referenceSplDbArg, "Assumed dB SPL of a 0 dBFS full-scale signal (default 96.0)");
   optionsParser.add({"--model"}, options.modelArg,
     "Perceptual thresholds to measure error against: 'masking' (default; the absolute threshold of "
-    "hearing plus masking by the source signal) or 'ath' (the absolute threshold of hearing only)");
+    "hearing plus masking by the source signal), 'peaq' (PEAQ's ear model mask, independent of the "
+    "encoder's model) or 'ath' (the absolute threshold of hearing only)");
   optionsParser.add({"-o","--output-json"}, options.outputJsonFilename,
     "Write full per-frame spectrum/error data as JSON to this file (viewable with tools/wav_compare_viewer.html)");
   optionsParser.add({"--summary-json"}, options.summaryJsonFilename,
@@ -136,7 +137,7 @@ int main(int argn, char** argv) {
   }
   Psychoacoustics::PsychoacousticModelType modelType;
   if (!Psychoacoustics::parseModelTypeName(options.modelArg, modelType)) {
-    LogError(kLogCategory, "Unknown --model: %s (expected 'masking' or 'ath')", options.modelArg.c_str());
+    LogError(kLogCategory, "Unknown --model: %s (expected 'masking', 'peaq' or 'ath')", options.modelArg.c_str());
     return -1;
   }
   comparisonOptions.storePerBinSpectrums = !options.outputJsonFilename.empty();

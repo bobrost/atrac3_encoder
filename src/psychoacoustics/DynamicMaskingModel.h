@@ -1,8 +1,7 @@
 #pragma once
 
-#include "psychoacoustics/PsychoacousticModel.h"
+#include "psychoacoustics/HopMaskingModel.h"
 #include <array>
-#include <deque>
 #include <vector>
 
 namespace Psychoacoustics {
@@ -56,11 +55,8 @@ namespace Psychoacoustics {
   // - Each output frequency bin gets the share of the band thresholds that its bandwidth
   //   covers (masked noise spreads across the band), floored at the absolute threshold
   //
-  // The thresholds for a span of input are the per-frequency minimum across the hops centered
-  // within it, so the span's quietest moment decides (avoiding audible pre-echo before a sudden
-  // attack). A span with no hops, such as one past the end of the input, gets the absolute
-  // threshold of hearing.
-  class DynamicMaskingModel : public IPsychoacousticModel {
+  // HopMaskingModel combines the hops into thresholds for any span of input.
+  class DynamicMaskingModel : public HopMaskingModel {
   public:
     using Options = DynamicMaskingModelOptions;
 
@@ -74,36 +70,11 @@ namespace Psychoacoustics {
       const Options& options = Options());
 
     const char* getName() const override { return "dynamic masking"; }
-    // The channels are currently analyzed independently; taking both here leaves room for
-    // cross-channel (stereo) masking later
-    void processStereoInput(const float* left, const float* right, size_t numSamples) override;
-    void processStreamEnd() override;
-    bool isReadyThrough(int64_t endSample) const override;
-    FloatArrayPtr getThresholdsDbSpl(int channel, int64_t startSample, int64_t endSample) const override;
-    void discardBefore(int channel, int64_t sample) override;
 
-    int getHopSizeSamples() const { return _hopSize; }
+  protected:
+    void computeHopThresholds(int channel, const float* windowSamples, FloatArray& outThresholdsDbSpl) override;
 
   private:
-    struct Hop {
-      // Absolute input sample index at the center of the hop's analysis window
-      int64_t centerSample = 0;
-      // Threshold in dB SPL at each point of the frequency grid
-      FloatArrayPtr thresholdsDbSpl;
-    };
-
-    struct ChannelState {
-      // Input samples not yet fully analyzed. input[0] is absolute sample inputStartSample
-      FloatArray input;
-      int64_t inputStartSample = 0;
-      // Index of the next hop to compute (its center is nextHopIndex * hopSize)
-      int64_t nextHopIndex = 0;
-      // Computed hops not yet discarded, oldest first
-      std::deque<Hop> hops;
-      // Each band's threshold at the previous hop (intensity), for post-masking
-      FloatArray previousBandThreshold;
-    };
-
     // One analysis band: a slice of the spectrum (half a Bark wide by default) in which the model
     // measures the signal's energy and computes one masking threshold. Its fields are fixed once
     // the model is built; what changes from hop to hop is in BandAnalysis.
@@ -145,29 +116,21 @@ namespace Psychoacoustics {
     // Build the bands and their lookup tables, once
     void buildBands();
 
-    // Compute all hops for one channel that have enough input available
-    void processAvailableInput(ChannelState& channel);
-
-    // Compute the thresholds for one analysis window, in steps (see the class comment)
-    // @param channel The channel's state (its post-masking is updated)
-    // @param windowSamples fftSize input samples, centered on the hop center
-    // @param outThresholdsDbSpl Result, one value per point of the frequency grid, in dB SPL
-    void computeHopThresholds(ChannelState& channel, const float* windowSamples, FloatArray& outThresholdsDbSpl);
+    // The steps of computeHopThresholds (see the class comment)
     void measureBinIntensities(const float* windowSamples);
     void measureBandEnergies();
     void measureBandTonality();
     void computeLevelDependentSpreading();
     void spreadAndOffsetThresholds();
     void applyMinimumSignalToMask();
-    void applyPostMasking(ChannelState& channel);
+    void applyPostMasking(int channel);
     void writeOutputThresholds(FloatArray& outThresholdsDbSpl);
 
     Options _options;
-    int _hopSize;
     // Factor (intensity) by which a band's threshold may fall from one hop to the next
     float _postMaskingDecayPerHop = 0.0f;
-    bool _isStreamEnded = false;
-    std::array<ChannelState, kNumChannels> _channels;
+    // Each channel's band thresholds at its previous hop (intensity), for post-masking
+    std::array<FloatArray, kNumChannels> _previousBandThreshold;
 
     // Analysis window: a periodic Hann window
     FloatArray _window;

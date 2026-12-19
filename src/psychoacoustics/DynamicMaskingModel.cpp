@@ -22,6 +22,14 @@ namespace Psychoacoustics {
       float x = dz + 0.474f;
       return 15.81f + 7.5f * x - 17.5f * std::sqrt(1.0f + x * x);
     }
+
+    int validFftSize(int fftSize) {
+      return (isPowerOfTwo(fftSize) && fftSize >= 2) ? fftSize : 1024;
+    }
+
+    int hopSizeSamples(float hopSeconds, int sampleRate) {
+      return std::max(1, static_cast<int>(std::lround(hopSeconds * static_cast<float>(sampleRate))));
+    }
   }
 
   DynamicMaskingModel::DynamicMaskingModel(
@@ -30,17 +38,14 @@ namespace Psychoacoustics {
       int sampleRate,
       const FrequencyGrid& frequencyGrid,
       const Options& options)
-      : IPsychoacousticModel(arrayPool, calibration, sampleRate, frequencyGrid),
+      : HopMaskingModel(arrayPool, calibration, sampleRate, frequencyGrid,
+          validFftSize(options.fftSize), hopSizeSamples(options.hopSeconds, sampleRate)),
         _options(options) {
-    if (!isPowerOfTwo(_options.fftSize) || _options.fftSize < 2) {
-      _options.fftSize = 1024;
-    }
+    _options.fftSize = validFftSize(_options.fftSize);
     _options.bandWidthBark = std::max(0.05f, _options.bandWidthBark);
     const int fftSize = _options.fftSize;
     const float rate = static_cast<float>(sampleRate);
-    const float nyquistHz = rate * 0.5f;
-    _hopSize = std::max(1, static_cast<int>(std::lround(_options.hopSeconds * rate)));
-    const float hopMs = 1000.0f * static_cast<float>(_hopSize) / rate;
+    const float hopMs = 1000.0f * static_cast<float>(getHopSizeSamples()) / rate;
     _postMaskingDecayPerHop = (_options.postMaskingDecayDbPerMs > 0.0f) ?
       decibelsToPowerRatio(-_options.postMaskingDecayDbPerMs * hopMs) : 0.0f;
 
@@ -67,12 +72,8 @@ namespace Psychoacoustics {
     _outputIntensity.resize(_frequencyGrid.count);
     _analysis.resize(_bands.size());
 
-    // Start each channel with half a window of silence, so the first hop is centered on sample 0
-    const int halfWindow = fftSize / 2;
-    for (ChannelState& channel : _channels) {
-      channel.input.assign(halfWindow, 0.0f);
-      channel.inputStartSample = -halfWindow;
-      channel.previousBandThreshold.assign(_bands.size(), 0.0f);
+    for (FloatArray& previous : _previousBandThreshold) {
+      previous.assign(_bands.size(), 0.0f);
     }
   }
 
@@ -174,107 +175,8 @@ namespace Psychoacoustics {
     }
   }
 
-  void DynamicMaskingModel::processStereoInput(const float* left, const float* right, size_t numSamples) {
-    // TODO: stereo masking. Both channels' spectra are available at the same hop here, so a later
-    // version could let each channel's signal partially mask the other's noise
-    const float* inputs[kNumChannels] = {left, right};
-    for (int c = 0; c < kNumChannels; ++c) {
-      append(inputs[c], _channels[c].input, numSamples);
-      processAvailableInput(_channels[c]);
-    }
-  }
-
-  void DynamicMaskingModel::processStreamEnd() {
-    if (_isStreamEnded) {
-      return;
-    }
-    // Half a window of silence completes the windows centered on the final input samples
-    FloatArray silence(_options.fftSize / 2, 0.0f);
-    for (ChannelState& channel : _channels) {
-      append(silence.data(), channel.input, silence.size());
-      processAvailableInput(channel);
-    }
-    _isStreamEnded = true;
-  }
-
-  bool DynamicMaskingModel::isReadyThrough(int64_t endSample) const {
-    if (_isStreamEnded) {
-      return true;
-    }
-    for (const ChannelState& channel : _channels) {
-      if (channel.nextHopIndex * _hopSize < endSample) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  FloatArrayPtr DynamicMaskingModel::getThresholdsDbSpl(int channel, int64_t startSample, int64_t endSample) const {
-    const int numOutputs = _frequencyGrid.count;
-    FloatArrayPtr result;
-    float* out = nullptr;
-    if (channel >= 0 && channel < kNumChannels) {
-      for (const Hop& hop : _channels[channel].hops) {
-        if (hop.centerSample < startSample) {
-          continue;
-        }
-        if (hop.centerSample >= endSample) {
-          break;
-        }
-        const float* t = hop.thresholdsDbSpl->data();
-        if (!result) {
-          result = _arrayPool->acquireFloats(numOutputs);
-          out = result->data();
-          copyArrayValues(t, out, numOutputs);
-        } else {
-          for (int k = 0; k < numOutputs; ++k) {
-            out[k] = std::min(out[k], t[k]);
-          }
-        }
-      }
-    }
-    return result ? result : copyAbsoluteThresholds();
-  }
-
-  void DynamicMaskingModel::discardBefore(int channel, int64_t sample) {
-    if (channel < 0 || channel >= kNumChannels) {
-      return;
-    }
-    std::deque<Hop>& hops = _channels[channel].hops;
-    while (!hops.empty() && hops.front().centerSample < sample) {
-      hops.pop_front();
-    }
-  }
-
-  void DynamicMaskingModel::processAvailableInput(ChannelState& channel) {
-    const int64_t halfWindow = _options.fftSize / 2;
-    while (true) {
-      const int64_t center = channel.nextHopIndex * _hopSize;
-      const int64_t windowStart = center - halfWindow;
-      const int64_t availableEnd = channel.inputStartSample + static_cast<int64_t>(channel.input.size());
-      if (center + halfWindow > availableEnd) {
-        break;
-      }
-      Hop hop;
-      hop.centerSample = center;
-      hop.thresholdsDbSpl = _arrayPool->acquireFloats(_frequencyGrid.count);
-      computeHopThresholds(channel, &channel.input[windowStart - channel.inputStartSample], *hop.thresholdsDbSpl);
-      channel.hops.push_back(std::move(hop));
-      channel.nextHopIndex++;
-
-      // Drop input before the next hop's window
-      const int64_t nextWindowStart = channel.nextHopIndex * _hopSize - halfWindow;
-      const int64_t numToDrop = std::min<int64_t>(
-        nextWindowStart - channel.inputStartSample, static_cast<int64_t>(channel.input.size()));
-      if (numToDrop > 0) {
-        trimStart(channel.input, static_cast<size_t>(numToDrop));
-        channel.inputStartSample += numToDrop;
-      }
-    }
-  }
-
   void DynamicMaskingModel::computeHopThresholds(
-      ChannelState& channel, const float* windowSamples, FloatArray& outThresholdsDbSpl) {
+      int channel, const float* windowSamples, FloatArray& outThresholdsDbSpl) {
     measureBinIntensities(windowSamples);
     measureBandEnergies();
     measureBandTonality();
@@ -391,12 +293,13 @@ namespace Psychoacoustics {
     }
   }
 
-  void DynamicMaskingModel::applyPostMasking(ChannelState& channel) {
+  void DynamicMaskingModel::applyPostMasking(int channel) {
+    FloatArray& previousBandThreshold = _previousBandThreshold[channel];
     // A band's threshold rises at once with new energy, but falls no faster than the decay rate
     for (size_t b = 0; b < _bands.size(); ++b) {
       float& threshold = _analysis[b].threshold;
-      threshold = std::max(threshold, channel.previousBandThreshold[b] * _postMaskingDecayPerHop);
-      channel.previousBandThreshold[b] = threshold;
+      threshold = std::max(threshold, previousBandThreshold[b] * _postMaskingDecayPerHop);
+      previousBandThreshold[b] = threshold;
     }
   }
 

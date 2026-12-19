@@ -192,6 +192,8 @@ namespace EncodingAlgorithms {
       bool isValid = false;
       int bits = 0; // scale factor and mantissa bits (excludes the always-present table selector)
       float cost = 0.0f;
+      // Quantization noise energy over threshold energy, in dB
+      float noiseToMaskDb = 0.0f;
       int scaleFactorIndex = 0;
     };
 
@@ -289,11 +291,100 @@ namespace EncodingAlgorithms {
     }
   }
 
+  namespace {
+    // The WorstNoiseToMask rule (see allocateSpectralBits)
+    // @param isAudible Per block, whether its energy is above the absolute threshold of hearing
+    // @param floorTable The table every audible block gets first, or 0 for none
+    AllocationResult allocateWorstNoiseToMask(
+        const std::array<std::array<BlockOption, kNumTables>, kNumBlocks>& options,
+        const std::array<bool, kNumBlocks>& isAudible, int floorTable, int budgetBits) {
+      AllocationResult r;
+      r.tables.fill(0);
+      int usedBits = 0;
+
+      // Floor: lowest frequencies first, since they matter most and the budget may run out
+      if (floorTable > 0) {
+        for (int b = 0; b < kNumBlocks; ++b) {
+          const BlockOption& floor = options[b][floorTable];
+          if (!isAudible[b] || !floor.isValid) {
+            continue;
+          }
+          if (usedBits + floor.bits > budgetBits) {
+            break;
+          }
+          usedBits += floor.bits;
+          r.tables[b] = floorTable;
+        }
+      }
+
+      // Refine the worst block, one table step at a time. A block whose next step doesn't fit
+      // is done; others may still have cheaper steps that fit
+      std::array<bool, kNumBlocks> isDone = {};
+      while (true) {
+        int worst = -1;
+        for (int b = 0; b < kNumBlocks; ++b) {
+          if (isAudible[b] && !isDone[b] && (worst < 0 ||
+              options[b][r.tables[b]].noiseToMaskDb > options[worst][r.tables[worst]].noiseToMaskDb)) {
+            worst = b;
+          }
+        }
+        if (worst < 0) {
+          break;
+        }
+        int next = r.tables[worst] + 1;
+        while (next < kNumTables && !options[worst][next].isValid) {
+          ++next;
+        }
+        if (next >= kNumTables) {
+          isDone[worst] = true;
+          continue;
+        }
+        const int extraBits = options[worst][next].bits - options[worst][r.tables[worst]].bits;
+        if (usedBits + extraBits > budgetBits) {
+          isDone[worst] = true;
+          continue;
+        }
+        usedBits += extraBits;
+        r.tables[worst] = next;
+      }
+
+      r.isValid = true;
+      r.totalBits = usedBits;
+      // Compared between coding modes: the worst audible block's noise-to-mask ratio
+      r.totalCost = -std::numeric_limits<float>::infinity();
+      for (int b = 0; b < kNumBlocks; ++b) {
+        if (isAudible[b]) {
+          r.totalCost = std::max(r.totalCost, options[b][r.tables[b]].noiseToMaskDb);
+        }
+      }
+      return r;
+    }
+
+    // A block's noise-to-mask ratio, in dB: the mean, over its frequencies, of each one's
+    // quantization noise power over its own threshold power. Comparing frequency by frequency
+    // matters because a block's threshold can vary hugely across it: in block 0 (0-172 Hz) the
+    // threshold of hearing near 20 Hz is far above the rest, and comparing block totals would let
+    // those few frequencies hide audible noise everywhere else in the block
+    // @param mantissas The quantized values, or empty for an unencoded block
+    float calculateNoiseToMaskDb(const float* spectrum, int start, int size,
+        const std::vector<Mantissa>& mantissas, const FloatArray& thresholds) {
+      double sumRatio = 0.0;
+      for (int i = 0; i < size; ++i) {
+        const double decoded = mantissas.empty() ? 0.0 : mantissas[i].scaledValue;
+        const double error = spectrum[start + i] - decoded;
+        const double threshold = std::max(static_cast<double>(thresholds[start + i]), 1e-6);
+        sumRatio += (error * error) / (threshold * threshold);
+      }
+      return powerRatioToDecibels(static_cast<float>(std::max(sumRatio / size, 1e-12)));
+    }
+  }
+
   bool allocateSpectralBits(
       const Atrac3::Atrac3Constants& atracConstants,
       const EncodingConstants& constants,
       const float* spectrum,
       const FloatArray& thresholds,
+      const FloatArray& absoluteThresholds,
       int availableBits,
       const BitAllocationOptions& allocationOptions,
       const int* previousTables,
@@ -305,6 +396,17 @@ namespace EncodingAlgorithms {
     }
     const std::vector<Mantissa> noMantissas;
     std::vector<Mantissa> mantissas;
+
+    // Audible blocks: any frequency above its absolute threshold of hearing (compared one by one,
+    // for the reason given at calculateNoiseToMaskDb)
+    std::array<bool, kNumBlocks> isAudible = {};
+    for (int b = 0; b < kNumBlocks; ++b) {
+      int start = 0, size = 0;
+      atracConstants.getSpectralSubbandOffsets(b, start, size);
+      for (int i = start; i < start + size && !isAudible[b]; ++i) {
+        isAudible[b] = std::fabs(spectrum[i]) > absoluteThresholds[i];
+      }
+    }
 
     AllocationResult best;
     CodingMode bestMode = CodingMode::VariableLength;
@@ -328,6 +430,7 @@ namespace EncodingAlgorithms {
         BlockOption& unencoded = options[b][0];
         unencoded.isValid = true;
         unencoded.cost = optionCost(0, noMantissas);
+        unencoded.noiseToMaskDb = calculateNoiseToMaskDb(spectrum, start, size, noMantissas, thresholds);
         for (int t = 1; t < kNumTables; ++t) {
           if (mode == CodingMode::ConstantLength && t == 1) {
             continue; // CLC doesn't use table 1
@@ -344,9 +447,23 @@ namespace EncodingAlgorithms {
             o.bits += m.numBits;
           }
           o.cost = optionCost(t, mantissas);
+          o.noiseToMaskDb = calculateNoiseToMaskDb(spectrum, start, size, mantissas, thresholds);
         }
       }
-      AllocationResult r = allocateForOptions(options, budgetBits);
+      AllocationResult r;
+      if (allocationOptions.rule == AllocationRule::WorstNoiseToMask) {
+        // The finest table valid in this mode whose constant-length code fits the floor's bits
+        int floorTable = 0;
+        for (int t = 1; t < kNumTables; ++t) {
+          const bool isValidInMode = !(mode == CodingMode::ConstantLength && t == 1);
+          if (isValidInMode && atracConstants.constantLengthNumBits[t] <= allocationOptions.floorBitsPerValue) {
+            floorTable = t;
+          }
+        }
+        r = allocateWorstNoiseToMask(options, isAudible, floorTable, budgetBits);
+      } else {
+        r = allocateForOptions(options, budgetBits);
+      }
       if (r.isValid && (!best.isValid || r.totalCost < best.totalCost ||
           (r.totalCost == best.totalCost && r.totalBits < best.totalBits))) {
         best = r;
